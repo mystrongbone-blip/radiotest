@@ -635,6 +635,27 @@ body.fs-mode #floatFs{display:none !important}
 body.fs-mode #btnDocWidth{display:none !important}
 
 </style>
+
+
+
+<style>
+/* ═══ 頁內文字搜尋：高亮與面板 ═══ */
+mark.srch-hit{background:#ffe58a !important;color:inherit !important;padding:0}
+mark.srch-cur{background:#ff9d4d !important;color:#fff !important;padding:0}
+#srchPanel{position:fixed;top:52px;right:12px;z-index:10060;display:none;
+  background:#1f2937;color:#fff;border-radius:10px;padding:8px 10px;
+  box-shadow:0 8px 24px rgba(0,0,0,.45);width:280px;font-size:13px}
+#srchPanel.on{display:block}
+#srchPanel .row{display:flex;gap:6px;align-items:center}
+#srchPanel input{flex:1;background:#101620;border:1px solid #4f8cff;border-radius:7px;
+  padding:7px 10px;color:#fff;font-size:14px;outline:none;min-width:0}
+#srchPanel .cnt{font-size:12px;color:#9aa0b0;min-width:52px;text-align:center;white-space:nowrap}
+#srchPanel button{background:#262a36;color:#fff;border:1px solid var(--border,#2b2d38);
+  border-radius:6px;padding:5px 9px;cursor:pointer;font-size:13px}
+#srchPanel button:hover{border-color:#4f8cff}
+</style>
+
+
 </head>
 
 <body>
@@ -2793,8 +2814,7 @@ function closeAllFloats(){
     const el=document.getElementById(id);
     if(el)el.remove();
   });
-  const keepIds=['compareView','qnavPanel','toast','floatFs','fsQnavBtn','fsExit','keyLock','imgInput','imgInputLib','imgInputCmp','imgInputWin'];
-  document.querySelectorAll('div').forEach(function(el){
+  const keepIds=['compareView','qnavPanel','toast','floatFs','fsQnavBtn','fsExit','keyLock','imgInput','imgInputLib','imgInputCmp','imgInputWin','srchPanel'];  document.querySelectorAll('div').forEach(function(el){
     if(!el.isConnected||el.id&&keepIds.indexOf(el.id)>=0)return;
     let cs=null;
     try{cs=getComputedStyle(el);}catch(e){return;}
@@ -4929,7 +4949,7 @@ function showHelpModal(){
       '<li><b>A+ / A- 選取文字大小</b>：編輯模式下<b>選取文字</b>後按 A+ / A- 只改變選到的字；<b>沒選字</b>時按 A+ / A- 調整整篇文字大小。</li>'+
       '<li><b>🖊️ 螢光筆</b>：編輯狀態下選顏色後拖曳劃過文字即上色（黃/藍/綠/紅/粉等）。</li>'+
       '<li><b>🧽 橡皮擦</b>：點一下螢光筆標記即消除。</li>'+
-      '<li><b>🖼️ 插入圖片</b>：<b>先在題目內容點一下決定位置</b>，再選圖或直接 Ctrl+V 貼上（Word 式隨文插入）。圖片就是筆記的一部分：可 <b>A＋ / A－</b> 縮放、<b>↺ / ↻ 90°</b> 旋轉、✕ 刪除；同一題在詳解、彈窗、對照、試題庫、已寫過試卷都會同步。</li>'+
+      '<li><b>🖼️ 插入圖片</b>：<b>先在題目內容點一下決定位置</b>，再選圖或直接 Ctrl+V 貼上（Word 式隨文插入）。圖片就是筆記的一部分；同一題在詳解、彈窗、對照、試題庫、已寫過試卷都會同步。</li>'+
       '<li><b>🔗 相似題型</b>：點擊年份題號（如「113年 第2次 第44題」或「112-1 第10題」）自動開啟<b>同科</b>相似題視窗，可相互比對。</li>'+
       '<li><b>➕ 新增相似考題</b>：在相似題型欄點「➕ 新增相似考題」→ 填年份/次/題/自由備註 → 自動生成可點連結，任何視窗內新增都會自動存回。</li>'+
       '<li><b>⭐ 我的試題庫</b>：閱讀時勾選「儲存試題」收藏；可獨立輸出 PDF（含筆記）。</li>'+
@@ -11676,6 +11696,263 @@ document.addEventListener('click',function(e){
 },true);
 })();
 </script>
+
+<style>
+/* 面板結構放這裡一起，避免 body 被清時丟失 */
+#srchWrap{position:fixed;z-index:10060}
+</style>
+<div id="srchPanel">
+  <div class="row">
+    <input id="srchInput" type="text" placeholder="搜尋本頁文字…">
+    <button id="srchPrev" title="上一個（Shift+Enter）">▲</button>
+    <button id="srchNext" title="下一個（Enter）">▼</button>
+    <span class="cnt" id="srchCnt"></span>
+    <button id="srchClose" title="關閉（Esc）">✕</button>
+  </div>
+</div>
+<script>
+/* ══════════ 頁內文字搜尋 v6（單一最終版） ══════════
+   v5 修正：目前項紅底、▲▼照順序、跨標籤不刪字、搜尋 mark 不寫入存檔。
+   v6 新增：搜尋起點＝目前畫面位置。
+     ① 輸入關鍵字後，先標出「目前視窗位置（含）之後」的第一筆為起點（只上色、不捲動）。
+     ② ▼／Enter → 從畫面處往下；▲／Shift+Enter → 往上。
+     ③ 若畫面已在所有命中之後，起點＝最後一筆，再按 ▼ 循環回第 1 筆。 */
+(function(){
+'use strict';
+if(window.__srchAlive)return;
+window.__srchAlive=1;
+var hits=[],marks=[],cur=-1;
+function $id(id){return document.getElementById(id)}
+function docEl(){return $id('doc')}
+function panelEl(){return $id('srchPanel')}
+/* 清掉舊版殘留在外層元素上的 class */
+try{var d0=$id('doc');if(d0)d0.classList.remove('srch-hit','srch-cur');}catch(e){}
+function ensure(){
+  if(panelEl())return;
+  var p=document.createElement('div');
+  p.id='srchPanel';
+  p.innerHTML='<div class="row">'+
+    '<input id="srchInput" type="text" placeholder="搜尋本頁文字…">'+
+    '<button id="srchPrev" title="上一個（Shift+Enter）">▲</button>'+
+    '<button id="srchNext" title="下一個（Enter）">▼</button>'+
+    '<span class="cnt" id="srchCnt"></span>'+
+    '<button id="srchClose" title="關閉（Esc）">✕</button>'+
+    '</div>';
+  document.body.appendChild(p);
+}
+function clearMarks(){
+  var d=docEl();if(!d)return;
+  d.querySelectorAll('mark.srch-hit,mark.srch-cur').forEach(function(m){
+    m.parentNode.replaceChild(document.createTextNode(m.textContent),m);
+  });
+  d.normalize();
+  hits=[];marks=[];cur=-1;
+  var c=$id('srchCnt');if(c)c.textContent='';
+}
+function collect(q){
+  var d=docEl();if(!d)return;
+  var walker=document.createTreeWalker(d,NodeFilter.SHOW_TEXT,{
+    acceptNode:function(n){
+      var p=n.parentNode;
+      if(!p)return NodeFilter.FILTER_REJECT;
+      if(/^(SCRIPT|STYLE|BUTTON|MARK)$/.test(p.nodeName))return NodeFilter.FILTER_REJECT;
+      if(p.closest&&p.closest('button,.saveQ,.nbBar,#qnavPanel,#srchPanel'))return NodeFilter.FILTER_REJECT;
+      return n.nodeValue&&n.nodeValue.toLowerCase().indexOf(q)>=0
+        ?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP;
+    }
+  });
+  var nodes=[],n;
+  while((n=walker.nextNode()))nodes.push(n);
+  nodes.forEach(function(node){
+    var low=node.nodeValue.toLowerCase();
+    var idx=low.indexOf(q);
+    while(idx>=0){
+      var r=document.createRange();
+      r.setStart(node,idx);
+      r.setEnd(node,idx+q.length);
+      hits.push(r);
+      idx=low.indexOf(q,idx+q.length);
+    }
+  });
+  hits.sort(function(a,b){
+    return a.compareBoundaryPoints(Range.START_TO_START,b);
+  });
+}
+function markAll(){
+  marks=[];
+  /* 由後往前包：同一個文字節點內有多個命中時才不會互相擠掉 */
+  for(var i=hits.length-1;i>=0;i--){
+    try{
+      var m=document.createElement('mark');
+      m.className='srch-hit';
+      hits[i].surroundContents(m);
+      marks[i]=m;
+    }catch(e){
+      /* 跨標籤的命中：先取出（保留原文！）、包進 mark、再放回原位 */
+      try{
+        var r=hits[i];
+        var frag=r.extractContents();
+        var m2=document.createElement('mark');
+        m2.className='srch-hit';
+        m2.appendChild(frag);
+        r.insertNode(m2);
+        marks[i]=m2;
+      }catch(e2){}
+    }
+  }
+  /* 只留成功包起來的，並依文件位置排一次，保證 ▲▼ 順序 */
+  var mh=[],mm=[];
+  for(var j=0;j<marks.length;j++){
+    if(marks[j]&&marks[j].isConnected){mh.push(hits[j]);mm.push(marks[j]);}
+  }
+  var paired=mm.map(function(m,k){return {m:m,h:mh[k]};});
+  paired.sort(function(a,b){
+    try{
+      return (a.m.compareDocumentPosition(b.m)&Node.DOCUMENT_POSITION_FOLLOWING)?-1:1;
+    }catch(e){return 0;}
+  });
+  hits=paired.map(function(x){return x.h;});
+  marks=paired.map(function(x){return x.m;});
+}
+/* ── v6：找出「目前畫面位置（含）之後」的第一筆當起點 ── */
+function firstVisibleIdx(){
+  var wrap=$id('docWrap');
+  if(!wrap||!marks.length)return -1;
+  var top=wrap.getBoundingClientRect().top;
+  for(var i=0;i<marks.length;i++){
+    try{
+      if(marks[i].getBoundingClientRect().top>=top-2)return i;
+    }catch(e){}
+  }
+  return marks.length-1;   /* 全部都在目前畫面上方 → 從最後一筆開始 */
+}
+function paint(skipScroll){
+  /* 內容已被重繪（換回次等）→ 清掉過期結果，避免卡死 */
+  if(marks.length&&(!marks[cur]||!marks[cur].isConnected)){clearMarks();return;}
+  marks.forEach(function(m,i){
+    if(!m||!m.classList)return;
+    m.classList.toggle('srch-cur',i===cur);
+    m.classList.toggle('srch-hit',i!==cur);
+  });
+  if(!skipScroll){
+    var m=marks[cur];
+    if(m&&m.scrollIntoView){
+      try{m.scrollIntoView({block:'center',behavior:'smooth'});}
+      catch(e){m.scrollIntoView();}
+    }
+  }
+  var c=$id('srchCnt');
+  if(c)c.textContent=marks.length?((cur+1)+'/'+marks.length):'0 筆';
+}
+function run(){
+  var d=docEl();if(!d)return;
+  var inp=$id('srchInput');if(!inp)return;
+  var q=(inp.value||'').trim().toLowerCase();
+  clearMarks();
+  if(!q)return;
+  collect(q);
+  var c=$id('srchCnt');
+  if(!hits.length){if(c)c.textContent='0 筆';return;}
+  markAll();
+  if(!marks.length){if(c)c.textContent='0 筆';return;}
+  /* 起點＝目前畫面位置之後的第一筆（只上色，不自動捲動） */
+  var fi=firstVisibleIdx();
+  cur=(fi<0)?0:fi;
+  paint(true);
+}
+function go(dir){
+  if(!marks.length)return;
+  cur=(cur+dir+marks.length)%marks.length;
+  paint(false);
+}
+function openP(){
+  ensure();
+  clearMarks();
+  var p=panelEl();if(!p)return;
+  p.classList.add('on');
+  var inp=$id('srchInput');if(inp){inp.value='';inp.focus();}
+}
+function closeP(){
+  var p=panelEl();
+  if(p)p.classList.remove('on');
+  try{clearMarks();}catch(e){}
+}
+/* 委派：面板重建多少次按鈕都有效 */
+document.addEventListener('click',function(e){
+  if(!e.target||!e.target.closest)return;
+  if(e.target.closest('#srchClose')){e.preventDefault();e.stopPropagation();closeP();return;}
+  if(e.target.closest('#srchNext')){e.preventDefault();e.stopPropagation();go(1);return;}
+  if(e.target.closest('#srchPrev')){e.preventDefault();e.stopPropagation();go(-1);return;}
+},true);
+document.addEventListener('input',function(e){
+  if(e.target&&e.target.id==='srchInput')run();
+},true);
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&(e.key==='f'||e.key==='F')){e.preventDefault();openP();return;}
+  var p=panelEl();
+  if(e.key==='Escape'&&p&&p.classList.contains('on')){closeP();return;}
+  if(e.key==='Enter'&&document.activeElement&&document.activeElement.id==='srchInput'){
+    e.preventDefault();e.shiftKey?go(-1):go(1);
+  }
+});
+/* 工具列按鈕（自動補） */
+(function(){
+  function addBtn(){
+    var top=$id('viewTop');
+    if(!top||$id('btnSearch'))return;
+    var b=document.createElement('button');
+    b.id='btnSearch';b.className='tool';b.textContent='🔍 搜尋';
+    b.title='搜尋本頁文字（Ctrl+F）';
+    b.onclick=openP;
+    var q=$id('qnavToggle');
+    if(q&&q.parentNode===top)top.insertBefore(b,q);else top.appendChild(b);
+  }
+  addBtn();
+  setInterval(addBtn,1500);
+})();
+/* 面板關著時殘留 mark 自清（也會順手清掉舊版存進筆記的殘留黃底） */
+setInterval(function(){
+  var d=docEl(),p=panelEl();
+  if(d&&(!p||!p.classList.contains('on'))&&d.querySelector('mark.srch-hit,mark.srch-cur')){
+    d.querySelectorAll('mark.srch-hit,mark.srch-cur').forEach(function(m){
+      m.parentNode.replaceChild(document.createTextNode(m.textContent),m);
+    });
+    d.normalize();
+  }
+},3000);
+})();
+/* ── 保險：搜尋的黃／紅 mark 不寫進筆記／試卷／PDF ── */
+(function(){
+'use strict';
+function stripSrch(html){
+  if(!html||(String(html).indexOf('srch-hit')<0&&String(html).indexOf('srch-cur')<0))return html;
+  return String(html).replace(/<mark\b[^>]*class="srch-(?:hit|cur)"[^>]*>([\s\S]*?)<\/mark>/g,'$1');
+}
+var cnPrev=collectNotes;
+collectNotes=function(){
+  var r=cnPrev.apply(this,arguments);
+  try{ if(r&&r.text)r.text=stripSrch(r.text); }catch(e){}
+  return r;
+};
+var cchPrev=cleanChunkHtml;
+cleanChunkHtml=function(){
+  try{ return stripSrch(cchPrev.apply(this,arguments)); }
+  catch(e){ return cchPrev.apply(this,arguments); }
+};
+var apiPrev=api;
+api=function(path,body){
+  try{
+    if(path==='/api/save_notes'&&body&&body.data&&typeof body.data.text==='string'){
+      body.data.text=stripSrch(body.data.text);
+    }else if(path==='/api/save_paper'&&body&&typeof body.html==='string'){
+      body.html=stripSrch(body.html);
+    }
+  }catch(e){}
+  return apiPrev.apply(this,arguments);
+};
+})();
+</script>
+
 
 
 
