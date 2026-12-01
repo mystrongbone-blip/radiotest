@@ -5250,11 +5250,17 @@ function showBackupHelpModal(){
     '</table>'+
     '<p style="margin:8px 0 0;color:#888;font-size:12px">📌 按鈕位置：頂部工具列「💾 匯出備份」「📥 匯入備份」；首頁綠色「💾 備份說明」可隨時查看此說明。</p>',
     '<div style="text-align:right;margin-top:12px">'+
+      '<button id="bkNoMoreHelp" style="margin-right:8px">🔕 本次不再提醒</button>'+
       '<button id="bkGo" style="background:#0e9f6e;border-color:#0e9f6e;color:#fff">💾 現在就去備份</button></div>');
   document.getElementById('bkGo').onclick=function(){
     const m=document.getElementById('bkModal');
     if(m)m.remove();
     exportBackup();
+  };
+  document.getElementById('bkNoMoreHelp').onclick=function(){
+    bkSnoozeNow();
+    const m=document.getElementById('bkModal');
+    if(m)m.remove();
   };
 }
 $('btnBackup').onclick=exportBackup;
