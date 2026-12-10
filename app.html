@@ -12281,20 +12281,27 @@ window.applyCompareEdit=function(src){
 .txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}
 </style>
 <script>
-/* ═══ 自訂顏色／螢光色塊 v4：手機點沒反應根治 ═══
-   根因：v3 文字色塊走 execFmt（內部 docEl.focus()），手機 focus 會清掉剛還原的
-         文字選取 → 顏色套在空游標上＝沒反應；螢光直接包 span 不 focus 所以正常。
-   修法：文字與螢光色塊一律走「直接包 span」同一條路（不 focus、不 execCommand）；
-         事件改 document 擷取階段委派（pointerup／touchend／click 三路＋去重）。
-   涵蓋：#txtColor/#txtColorLib/#cmpColor/.wt-color 色塊＋螢光挑色格色塊。 */
+/* ═══ 自訂顏色／螢光色塊 v5：單一所有權（清掃舊版殘留）＋手機直包 span＋版本戳 ═══
+   v4 之後若「螢光可、文字不可」，唯一可能＝被點到的文字色塊不是新版造的
+   （舊 v2/v3 殘留 script 重建舊色塊，走 execFmt＝手機 focus 清選取＝死）。
+   v5：①清掃所有非 v5 色塊＋搶佔舊掛載記號 ②套用一律直接包 span（不 focus）
+       ③成功 toast 帶（v5）＝部署驗證鐵證 */
 (function(){
 'use strict';
-if(window.__colorToolsV4)return;
-window.__colorToolsV4=1;
+if(window.__colorToolsV5)return;
+window.__colorToolsV5=1;
 var lastSel=null,lastAct=0;
 function toast(m){try{showToast(m);}catch(e){}}
 function $id(id){return document.getElementById(id)}
-/* ── ① 選取記憶（同 v3） ── */
+/* ── 樣式自帶 ── */
+if(!document.getElementById('swHotCss')){
+  var st=document.createElement('style');st.id='swHotCss';
+  st.textContent='.txt-swatch,.hl-swatch{position:relative;cursor:pointer;touch-action:manipulation}'+
+    '.txt-swatch::after,.hl-swatch::after{content:"";position:absolute;inset:-9px}'+
+    '.txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}';
+  document.head.appendChild(st);
+}
+/* ── 選取記憶 ── */
 function kindOf(node){
   var el=(node&&node.nodeType===1)?node:(node&&node.parentElement);
   if(!el||!el.closest)return null;
@@ -12324,12 +12331,11 @@ function restoreSel(){
     var r=lastSel.range;
     if(!r.startContainer||!r.startContainer.isConnected)return false;
     var sel=window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(r);
+    sel.removeAllRanges();sel.addRange(r);
     return true;
   }catch(e){return false;}
 }
-/* ── ② 上色：直接包 span（與可用的螢光路徑完全相同，手機選取不會被 focus 吃掉） ── */
+/* ── 上色：直接包 span（與可用的螢光路徑完全同構，手機不會被 focus 吃選取） ── */
 function lockedIn(n){var el=n&&(n.nodeType===1?n:n.parentElement);return !!(el&&el.closest&&el.closest('.q-lock'));}
 function paintSpan(host,color,asColor){
   var sel=window.getSelection();
@@ -12382,10 +12388,10 @@ function afterPaint(kind,host,win){
     else if(kind==='cmp'){if(typeof applyCompareEdit==='function')applyCompareEdit(cmpSrc);}
   }catch(e){}
 }
-/* ── ③ 點色塊（文字色與螢光共用同一條套用路徑） ── */
+/* ── 點色塊 ── */
 function act(sw){
   var now=Date.now();
-  if(now-lastAct<600)return;          /* 去重：三路事件只吃第一次 */
+  if(now-lastAct<600)return;
   lastAct=now;
   var isTxt=sw.classList.contains('txt-swatch');
   var color=sw.dataset.c||(isTxt?'#e11d48':'#ffe58a');
@@ -12401,63 +12407,80 @@ function act(sw){
   if(!host){toast('請先開啟要編輯的內容');return;}
   if(!paintSpan(host,color,isTxt)){toast(isTxt?'請先選取要改色的文字，再點色塊':'請先選取要螢光的文字，再點色塊');return;}
   afterPaint(need,host,sw.closest('.win'));
-  toast(isTxt?'🎨 自訂顏色已套用':'🖊️ 已標記');
+  toast(isTxt?'🎨 已套用（v5）':'🖊️ 已標記（v5）');
 }
-/* ── ④ 事件：document 擷取階段委派（元素重建／事件遺失都接得到）＋三路去重 ── */
-function hit(e){
+/* ── 事件：document 擷取階段委派＋三路去重 ── */
+function mine(e){
   if(!e.target||!e.target.closest)return null;
-  return e.target.closest('.txt-swatch,.hl-swatch');
+  var sw=e.target.closest('.txt-swatch,.hl-swatch');
+  return (sw&&sw.getAttribute('data-v5')==='1')?sw:null;
 }
-document.addEventListener('pointerup',function(e){
-  var sw=hit(e);if(sw)act(sw);
-},true);
+document.addEventListener('pointerup',function(e){var sw=mine(e);if(sw)act(sw);},true);
 document.addEventListener('touchend',function(e){
-  var sw=hit(e);if(!sw)return;
-  e.preventDefault();e.stopPropagation();   /* 擋幽靈 click＋保住選取 */
+  var sw=mine(e);if(!sw)return;
+  e.preventDefault();e.stopPropagation();
   act(sw);
 },true);
-document.addEventListener('click',function(e){
-  var sw=hit(e);if(sw)act(sw);
-},true);
-/* ── 色塊產生（同 v3） ── */
+document.addEventListener('click',function(e){var sw=mine(e);if(sw)act(sw);},true);
+/* ── 清掃舊版殘留＋建立 v5 色塊 ── */
+function sweep(){
+  document.querySelectorAll('.txt-swatch,.hl-swatch').forEach(function(sw){
+    if(sw.getAttribute('data-v5')==='1')return;
+    var p=sw.previousElementSibling;
+    if(p){ if(p.__sw===sw)p.__sw=null; if(p.__hsw===sw)p.__hsw=null; }
+    sw.remove();
+  });
+  document.querySelectorAll('.hlPick').forEach(function(inp){
+    if(inp.getAttribute('data-v5')!=='1')inp.remove();
+  });
+}
 function mkTxtSwatch(inp){
-  if(!inp||inp.__sw)return;
+  if(!inp||inp.__swv5)return;
   var sw=document.createElement('span');
   sw.className='hl-btn txt-swatch';
+  sw.setAttribute('data-v5','1');
   sw.dataset.c=inp.value||'#e11d48';
   sw.dataset.kind=inp.id==='txtColor'?'doc':(inp.id==='txtColorLib'?'lib':(inp.id==='cmpColor'?'cmp':'win'));
   sw.title='套用自訂顏色（先選取文字再點）';
   sw.style.background=inp.value||'#e11d48';
   sw.style.display='none';
   inp.parentNode.insertBefore(sw,inp.nextSibling);
-  inp.__sw=sw;
+  inp.__swv5=sw;
+  inp.__sw=sw;                 /* 搶佔舊記號：舊 script 的 scan 直接跳過 */
   var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;sw.style.display='inline-block';};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
 }
 function mkHlSwatch(inp){
-  if(!inp||inp.__hsw)return;
+  if(!inp||inp.__hswv5)return;
   var sw=document.createElement('span');
   sw.className='hl-btn hl-swatch';
+  sw.setAttribute('data-v5','1');
   sw.dataset.c=inp.value||'#ffe58a';
   sw.title='套用自訂螢光色（先選取文字再點）';
   sw.style.background=inp.value||'#ffe58a';
   inp.parentNode.insertBefore(sw,inp.nextSibling);
+  inp.__hswv5=sw;
   inp.__hsw=sw;
   var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
 }
 function injectHlPicker(top){
-  if(!top||top.querySelector('.hlPick'))return;
+  if(!top)return;
+  var inp=top.querySelector('.hlPick');
+  if(inp&&inp.getAttribute('data-v5')!=='1'){inp.remove();inp=null;}
+  if(inp)return;
   var anchor=top.querySelector('.hl-btn[data-c="#ffb3d1"]');
   if(!anchor)return;
-  var inp=document.createElement('input');
-  inp.type='color';inp.className='hlPick';inp.value='#ffe58a';inp.title='自訂螢光色';
+  inp=document.createElement('input');
+  inp.type='color';inp.className='hlPick';inp.setAttribute('data-v5','1');
+  inp.value='#ffe58a';inp.title='自訂螢光色';
   anchor.parentNode.insertBefore(inp,anchor.nextSibling);
   mkHlSwatch(inp);
 }
 function scan(){
+  sweep();
   injectHlPicker($id('viewTop'));
   injectHlPicker($id('libTools'));
   ['txtColor','txtColorLib','cmpColor'].forEach(function(id){mkTxtSwatch($id(id));});
@@ -12467,6 +12490,7 @@ scan();
 setInterval(scan,1500);
 })();
 </script>
+
 <script>
 /* ═══ 橡皮擦強化 v1：往上爬逐層清除 ═══
    舊橡皮擦只清「被點到那一層」的 inline 底色 → 螢光疊多層／點在粗體等內層時消不掉。
