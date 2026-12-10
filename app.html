@@ -12856,6 +12856,129 @@ document.addEventListener('keydown',function(e){
 })();
 </script>
 
+<style>
+/* ═══ 自訂色盤 v7：挑色鈕加大＋不被色塊熱區蓋住 ═══ */
+#txtColor,#txtColorLib,#cmpColor,.hlPick,.wt-hlpick,.win input.wt-color{
+  position:relative!important;z-index:6!important;margin-right:10px!important;
+  min-width:26px!important;min-height:26px!important;
+}
+#cswPalV7{position:fixed;inset:0;z-index:2147483000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);touch-action:none}
+#cswPalV7.on{display:flex}
+#cswPalV7 .cswpal-box{background:#fff;border-radius:14px;padding:12px 12px 8px;max-width:92vw;box-shadow:0 8px 30px rgba(0,0,0,.35);font-size:14px;overscroll-behavior:contain}
+#cswPalV7 .cswpal-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+#cswPalV7 .cswpal-cur{flex:1;font-family:monospace;color:#333}
+#cswPalV7 .cswpal-x{border:0;background:#eee;border-radius:8px;width:30px;height:30px;font-size:15px;cursor:pointer}
+#cswPalV7 .cswpal-grid{display:grid;grid-template-columns:repeat(9,1fr);gap:6px}
+#cswPalV7 .cswpal-c{width:100%;aspect-ratio:1/1;min-height:30px;border-radius:8px;border:1px solid rgba(0,0,0,.25);cursor:pointer;padding:0;touch-action:manipulation}
+#cswPalV7 .cswpal-c:active{transform:scale(1.18);outline:2px solid #4f8cff}
+#cswPalV7 .cswpal-c.cur{outline:2px solid #111;outline-offset:1px}
+#cswPalV7 .cswpal-hexrow{display:flex;gap:6px;margin-top:8px;align-items:center}
+#cswPalV7 .cswpal-hex{flex:1;min-width:0;border:1px solid #bbb;border-radius:8px;padding:7px 8px;font-family:monospace;font-size:14px}
+#cswPalV7 .cswpal-go{border:0;background:#4f8cff;color:#fff;border-radius:8px;padding:8px 12px;cursor:pointer}
+#cswPalV7 .cswpal-tip{color:#888;font-size:12px;margin-top:6px;text-align:center}
+</style>
+<script>
+/* ═══ 自訂色盤 v7：手機也能挑自訂顏色 ═══
+   問題：原生 <input type="color"> 的調色窗手機常點不開（桌機才有），
+        且旁邊 v6 色塊 ::after 熱區會蓋到挑色鈕。
+   解法：①手機點挑色鈕 → 攔下原生行為，改彈內建 36 色盤（含 HEX 欄）
+        ②選完寫回 input，先派發 input 再 change（避免 change 攔截擋掉 v6 色塊同步）
+        ③CSS 抬高挑色鈕 z-index＋加大＋留距離
+        ④桌機（有滑鼠）不攔，維持原生調色盤
+   範圍：自訂文字色（#txtColor/#txtColorLib/#cmpColor/跳出框 wt-color）
+        ＋自訂螢光色（.hlPick／.wt-hlpick） */
+(function(){
+'use strict';
+if(window.__colorPalV7)return;
+window.__colorPalV7=1;
+var MOBILE=(window.matchMedia&&(
+      window.matchMedia('(pointer:coarse)').matches||
+      window.matchMedia('(hover:none)').matches
+    ))||/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent||'');
+var SEL='#txtColor,#txtColorLib,#cmpColor,.hlPick,.wt-hlpick,.win input.wt-color';
+var COLORS=['#000000','#374151','#6b7280','#9ca3af','#d1d5db','#f3f4f6','#ffffff','#451a03','#7c2d12',
+            '#e11d48','#dc2626','#ef4444','#f97316','#f59e0b','#fbbf24','#fde047','#ffe58a','#fff3bf',
+            '#065f46','#16a34a','#22c55e','#86efac','#d3f9d8','#0f766e','#14b8a6','#22d3ee','#a5f3fc',
+            '#1e3a8a','#2563eb','#3b82f6','#93c5fd','#bfdbfe','#7e22ce','#a855f7','#eebefa','#f9a8d4'];
+var pal=null,grid=null,curEl=null,hexEl=null,owner=null,lastOpen=0;
+function toast(m){try{showToast(m);}catch(e){}}
+function fire(inp,type){
+  try{inp.dispatchEvent(new Event(type,{bubbles:true}));}
+  catch(e){try{var ev=document.createEvent('Event');ev.initEvent(type,true,false);inp.dispatchEvent(ev);}catch(e2){}}
+}
+function ensurePal(){
+  if(pal&&pal.isConnected)return;
+  pal=document.createElement('div');
+  pal.id='cswPalV7';
+  pal.innerHTML='<div class="cswpal-box">'+
+    '<div class="cswpal-head"><b>選顏色</b><span class="cswpal-cur"></span>'+
+    '<button type="button" class="cswpal-x" aria-label="關閉">✕</button></div>'+
+    '<div class="cswpal-grid"></div>'+
+    '<div class="cswpal-hexrow"><input class="cswpal-hex" maxlength="7" spellcheck="false" placeholder="#aabbcc">'+
+    '<button type="button" class="cswpal-go">套用</button></div>'+
+    '<div class="cswpal-tip">點色塊立即套用並關閉；點黑暗處或 ✕ 取消</div></div>';
+  document.body.appendChild(pal);
+  grid=pal.querySelector('.cswpal-grid');
+  curEl=pal.querySelector('.cswpal-cur');
+  hexEl=pal.querySelector('.cswpal-hex');
+  COLORS.forEach(function(c){
+    var b=document.createElement('button');
+    b.type='button';b.className='cswpal-c';
+    b.dataset.c=c;b.style.background=c;
+    grid.appendChild(b);
+  });
+  pal.addEventListener('click',function(e){
+    var c=e.target.closest?e.target.closest('.cswpal-c'):null;
+    if(c){pick(c.dataset.c);return;}
+    if(e.target.closest&&e.target.closest('.cswpal-go')){
+      var v=(hexEl.value||'').trim().toLowerCase();
+      if(/^#[0-9a-f]{6}$/.test(v))pick(v);else toast('顏色格式要像 #aabbcc');
+      return;
+    }
+    if(e.target===pal||(e.target.closest&&e.target.closest('.cswpal-x')))hide();
+  });
+}
+function markCur(){
+  if(!owner||!pal)return;
+  var v=(owner.value||'').toLowerCase();
+  curEl.textContent=v||'';
+  hexEl.value=v||'';
+  grid.querySelectorAll('.cswpal-c').forEach(function(b){
+    b.classList.toggle('cur',(b.dataset.c||'').toLowerCase()===v);
+  });
+}
+function openPal(inp){owner=inp;ensurePal();markCur();pal.classList.add('on');}
+function hide(){if(pal)pal.classList.remove('on');owner=null;}
+function pick(c){
+  var inp=owner;
+  hide();
+  if(!inp||!inp.isConnected)return;
+  try{inp.value=c;}catch(e){}
+  fire(inp,'input');   /* 先同步 v6 色塊 */
+  fire(inp,'change');  /* 再跑原本套用流程（桌機同路徑） */
+  ['__cswv6','__sw'].forEach(function(k){   /* 保險：直接同步旁邊色塊 */
+    var s=inp[k];
+    if(s&&s.style){try{s.dataset.c=c;}catch(e){}s.style.background=c;}
+  });
+  toast('🎨 已選色：'+c);
+}
+function tryOpen(e){
+  if(!MOBILE)return;
+  var t=e.target;
+  if(!t||!t.matches)return;
+  if(t.tagName!=='INPUT'||(t.type||'').toLowerCase()!=='color')return;
+  if(!t.matches(SEL))return;
+  e.preventDefault();          /* 擋掉「點了沒反應」的原生挑色窗 */
+  var now=Date.now();
+  if(now-lastOpen<600)return;  /* touchend→click 去重 */
+  lastOpen=now;
+  openPal(t);
+}
+document.addEventListener('touchend',tryOpen,true);
+document.addEventListener('click',tryOpen,true);
+document.addEventListener('keydown',function(e){if(e.key==='Escape')hide();});
+})();
+</script>
 
 </body>
 </html>
