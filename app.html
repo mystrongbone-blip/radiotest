@@ -12281,19 +12281,20 @@ window.applyCompareEdit=function(src){
 .txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}
 </style>
 <script>
-/* ═══ 自訂顏色／螢光色塊 v3：選取記憶＋大熱區＋三保險事件（手機／平板／電腦通吃） ═══
-   ① selectionchange 記住最後一次的文字選取（手機點按鈕會清選取 → 點色塊時自動還原再套用）
-   ② 色塊熱區放大（::after 外擴 9px），手機偏移的點按也命中
-   ③ pointerup／touchend／click 三路＋600ms 去重，任何瀏覽器都收到一次
-   涵蓋：文字顏色（#txtColor/#txtColorLib/#cmpColor/.wt-color）＋螢光挑色格（自動注入） */
+/* ═══ 自訂顏色／螢光色塊 v4：手機點沒反應根治 ═══
+   根因：v3 文字色塊走 execFmt（內部 docEl.focus()），手機 focus 會清掉剛還原的
+         文字選取 → 顏色套在空游標上＝沒反應；螢光直接包 span 不 focus 所以正常。
+   修法：文字與螢光色塊一律走「直接包 span」同一條路（不 focus、不 execCommand）；
+         事件改 document 擷取階段委派（pointerup／touchend／click 三路＋去重）。
+   涵蓋：#txtColor/#txtColorLib/#cmpColor/.wt-color 色塊＋螢光挑色格色塊。 */
 (function(){
 'use strict';
-if(window.__colorToolsV3)return;
-window.__colorToolsV3=1;
+if(window.__colorToolsV4)return;
+window.__colorToolsV4=1;
 var lastSel=null,lastAct=0;
 function toast(m){try{showToast(m);}catch(e){}}
 function $id(id){return document.getElementById(id)}
-/* ── ① 選取記憶 ── */
+/* ── ① 選取記憶（同 v3） ── */
 function kindOf(node){
   var el=(node&&node.nodeType===1)?node:(node&&node.parentElement);
   if(!el||!el.closest)return null;
@@ -12328,19 +12329,21 @@ function restoreSel(){
     return true;
   }catch(e){return false;}
 }
-/* ── 螢光上色（沿用主閱讀頁同款機制） ── */
+/* ── ② 上色：直接包 span（與可用的螢光路徑完全相同，手機選取不會被 focus 吃掉） ── */
 function lockedIn(n){var el=n&&(n.nodeType===1?n:n.parentElement);return !!(el&&el.closest&&el.closest('.q-lock'));}
-function paint(host,color){
+function paintSpan(host,color,asColor){
   var sel=window.getSelection();
   if(!sel||!sel.rangeCount||sel.isCollapsed)return false;
   var r=sel.getRangeAt(0);
   if(!host||!host.contains(r.startContainer)||!host.contains(r.endContainer))return false;
-  if(lockedIn(r.startContainer)||lockedIn(r.endContainer)){toast('🔒 題目／選項／答案區不可上色');return false;}
+  if(lockedIn(r.startContainer)||lockedIn(r.endContainer)){toast('🔒 題目／選項／答案區不可修改');return false;}
   var frag=r.cloneContents();
   if(!(frag.textContent||'').trim()&&!frag.querySelector('img'))return false;
   try{
     var ex=r.extractContents();
-    var sp=document.createElement('span');sp.style.backgroundColor=color;sp.appendChild(ex);
+    var sp=document.createElement('span');
+    if(asColor)sp.style.color=color;else sp.style.backgroundColor=color;
+    sp.appendChild(ex);
     r.insertNode(sp);
     sel.removeAllRanges();
     var nr=document.createRange();nr.selectNodeContents(sp);sel.addRange(nr);
@@ -12348,58 +12351,75 @@ function paint(host,color){
     return true;
   }catch(e){return false;}
 }
-function afterPaint(kind,host,node){
+function hostFor(kind,sw,range){
+  if(kind==='doc')return docEl;
+  if(kind==='cmp')return document.getElementById('cmpRightR');
+  if(kind==='lib'){
+    if(range){
+      var el=(range.startContainer.nodeType===1)?range.startContainer:range.startContainer.parentElement;
+      var cb=el&&el.closest?el.closest('.libq-body'):null;
+      if(cb)return cb;
+    }
+    return (typeof activeLibBody==='function')?activeLibBody():null;
+  }
+  if(kind==='win'){
+    var w=sw.closest('.win');
+    if(!w)return null;
+    var rb=w.querySelector('.win-right-body'),b=w.querySelector('.win-body');
+    if(range){
+      if(rb&&rb.contains(range.startContainer))return rb;
+      if(b&&b.contains(range.startContainer))return b;
+    }
+    return rb||b;
+  }
+  return null;
+}
+function afterPaint(kind,host,win){
   try{
     if(kind==='doc'){noteSnapNow();scheduleAutoSave();}
     else if(kind==='lib'){var c=host&&host.closest?host.closest('.libq'):null;if(c&&typeof markDirty==='function')markDirty(c);}
-    else if(kind==='win'){if(node&&typeof node.__sync==='function')node.__sync();else if(host)host.dispatchEvent(new Event('input',{bubbles:true}));}
+    else if(kind==='win'){if(win&&typeof win.__sync==='function')win.__sync();}
     else if(kind==='cmp'){if(typeof applyCompareEdit==='function')applyCompareEdit(cmpSrc);}
   }catch(e){}
-  toast('🖊️ 已標記');
 }
-/* ── ③ 點色塊 ── */
+/* ── ③ 點色塊（文字色與螢光共用同一條套用路徑） ── */
 function act(sw){
   var now=Date.now();
   if(now-lastAct<600)return;          /* 去重：三路事件只吃第一次 */
   lastAct=now;
-  if(sw.classList.contains('txt-swatch')){
-    var color=sw.dataset.c||'#e11d48';
-    var need=sw.dataset.kind||'doc';
-    if(!lastSel||lastSel.kind!==need){toast('請先選取要改色的文字');return;}
-    if(!restoreSel()){toast('選取已失效，請重新選取文字');return;}
-    if(need==='doc'){execFmt('foreColor',color);toast('🎨 自訂顏色已套用');}
-    else if(need==='lib'){execLibFmt('foreColor',color);toast('🎨 自訂顏色已套用');}
-    else if(need==='cmp'){execCmp('foreColor',color);}
-    else if(need==='win'){
-      var w=sw.closest('.win');
-      var t=w?(w.querySelector('.win-right-body')||w.querySelector('.win-body')):null;
-      if(!t)return;
-      if(w.dataset.editOn!=='1'){toast('請先點「✏️ 編輯」再改文字顏色');return;}
-      t.focus();
-      try{document.execCommand('styleWithCSS',false,true);document.execCommand('foreColor',false,color);}catch(e){}
-      if(typeof w.__sync==='function')w.__sync();
-      toast('🎨 自訂顏色已套用');
-    }
-  }else{ /* 螢光色塊 */
-    var color=sw.dataset.c||'#ffe58a';
-    var need=sw.closest('#libTools')?'lib':'doc';
-    if(!lastSel||lastSel.kind!==need){toast('請先選取要螢光的文字');return;}
-    if(!restoreSel()){toast('選取已失效，請重新選取文字');return;}
-    var host=need==='lib'?(typeof activeLibBody==='function'?activeLibBody():null):docEl;
-    var info={host:host,kind:need};
-    if(!paint(host,color)){toast('請先選取要螢光的文字，再點螢光色塊');return;}
-    afterPaint(need,host,null);
+  var isTxt=sw.classList.contains('txt-swatch');
+  var color=sw.dataset.c||(isTxt?'#e11d48':'#ffe58a');
+  var need=isTxt?(sw.dataset.kind||'doc'):(sw.closest('#libTools')?'lib':'doc');
+  if(!lastSel||lastSel.kind!==need){toast(isTxt?'請先選取要改色的文字':'請先選取要螢光的文字');return;}
+  if(!restoreSel()){toast('選取已失效，請重新選取文字');return;}
+  if(isTxt&&need==='win'){
+    var w=sw.closest('.win');
+    if(w&&w.dataset.editOn!=='1'){toast('請先點「✏️ 編輯」再改文字顏色');return;}
   }
+  if(need==='doc'&&typeof ensureEdit==='function'&&!editMode)ensureEdit();
+  var host=hostFor(need,sw,lastSel.range);
+  if(!host){toast('請先開啟要編輯的內容');return;}
+  if(!paintSpan(host,color,isTxt)){toast(isTxt?'請先選取要改色的文字，再點色塊':'請先選取要螢光的文字，再點色塊');return;}
+  afterPaint(need,host,sw.closest('.win'));
+  toast(isTxt?'🎨 自訂顏色已套用':'🖊️ 已標記');
 }
-function bindSwatch(sw){
-  if(sw.__b3)return;
-  sw.__b3=1;
-  var h=function(e){e.preventDefault();e.stopPropagation();act(sw);};
-  sw.addEventListener('pointerup',h);
-  sw.addEventListener('touchend',h);   /* 無 PointerEvent 的舊機保底；去重擋掉重複 */
-  sw.addEventListener('click',h);      /* 滑鼠 */
+/* ── ④ 事件：document 擷取階段委派（元素重建／事件遺失都接得到）＋三路去重 ── */
+function hit(e){
+  if(!e.target||!e.target.closest)return null;
+  return e.target.closest('.txt-swatch,.hl-swatch');
 }
-/* ── 色塊產生 ── */
+document.addEventListener('pointerup',function(e){
+  var sw=hit(e);if(sw)act(sw);
+},true);
+document.addEventListener('touchend',function(e){
+  var sw=hit(e);if(!sw)return;
+  e.preventDefault();e.stopPropagation();   /* 擋幽靈 click＋保住選取 */
+  act(sw);
+},true);
+document.addEventListener('click',function(e){
+  var sw=hit(e);if(sw)act(sw);
+},true);
+/* ── 色塊產生（同 v3） ── */
 function mkTxtSwatch(inp){
   if(!inp||inp.__sw)return;
   var sw=document.createElement('span');
@@ -12408,13 +12428,12 @@ function mkTxtSwatch(inp){
   sw.dataset.kind=inp.id==='txtColor'?'doc':(inp.id==='txtColorLib'?'lib':(inp.id==='cmpColor'?'cmp':'win'));
   sw.title='套用自訂顏色（先選取文字再點）';
   sw.style.background=inp.value||'#e11d48';
-  sw.style.display='none';             /* 挑過色才出現 */
+  sw.style.display='none';
   inp.parentNode.insertBefore(sw,inp.nextSibling);
   inp.__sw=sw;
   var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;sw.style.display='inline-block';};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
-  bindSwatch(sw);
 }
 function mkHlSwatch(inp){
   if(!inp||inp.__hsw)return;
@@ -12428,9 +12447,7 @@ function mkHlSwatch(inp){
   var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
-  bindSwatch(sw);
 }
-/* ── 螢光挑色格：自動補在五個螢光色格後面（詳解＋試題庫工具列） ── */
 function injectHlPicker(top){
   if(!top||top.querySelector('.hlPick'))return;
   var anchor=top.querySelector('.hl-btn[data-c="#ffb3d1"]');
@@ -12450,7 +12467,6 @@ scan();
 setInterval(scan,1500);
 })();
 </script>
-
 <script>
 /* ═══ 橡皮擦強化 v1：往上爬逐層清除 ═══
    舊橡皮擦只清「被點到那一層」的 inline 底色 → 螢光疊多層／點在粗體等內層時消不掉。
