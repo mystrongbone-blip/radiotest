@@ -12281,27 +12281,27 @@ window.applyCompareEdit=function(src){
 .txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}
 </style>
 <script>
-/* ═══ 自訂顏色／螢光色塊 v5：單一所有權（清掃舊版殘留）＋手機直包 span＋版本戳 ═══
-   v4 之後若「螢光可、文字不可」，唯一可能＝被點到的文字色塊不是新版造的
-   （舊 v2/v3 殘留 script 重建舊色塊，走 execFmt＝手機 focus 清選取＝死）。
-   v5：①清掃所有非 v5 色塊＋搶佔舊掛載記號 ②套用一律直接包 span（不 focus）
-       ③成功 toast 帶（v5）＝部署驗證鐵證 */
+/* ═══ 自訂顏色／螢光色塊 v6：行動端終極版 ═══
+   ① pointerdown/touchstart 擷取階段先快照選取（比 selectionchange 早、比手機清選取早）
+   ② 色塊專屬 class（csw-txt/csw-hl），與所有舊補丁 hl-btn 體系完全隔離
+   ③ 元素級＋document 委派雙綁（pointerup/touchend/click＋600ms 去重）
+   ④ 文字色塊建立即顯示；套用一律直接包 span（不 focus 不 execCommand）
+   ⑤ sweep 清掉所有非 v6 色塊與舊挑色格 */
 (function(){
 'use strict';
-if(window.__colorToolsV5)return;
-window.__colorToolsV5=1;
+if(window.__colorToolsV6)return;
+window.__colorToolsV6=1;
 var lastSel=null,lastAct=0;
 function toast(m){try{showToast(m);}catch(e){}}
 function $id(id){return document.getElementById(id)}
-/* ── 樣式自帶 ── */
-if(!document.getElementById('swHotCss')){
-  var st=document.createElement('style');st.id='swHotCss';
-  st.textContent='.txt-swatch,.hl-swatch{position:relative;cursor:pointer;touch-action:manipulation}'+
-    '.txt-swatch::after,.hl-swatch::after{content:"";position:absolute;inset:-9px}'+
-    '.txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}';
+if(!document.getElementById('cswCss')){
+  var st=document.createElement('style');st.id='cswCss';
+  st.textContent='.csw{width:20px;height:18px;border:1px solid #999;border-radius:5px;display:inline-block;'+
+    'cursor:pointer;position:relative;touch-action:manipulation;vertical-align:middle}'+
+    '.csw::after{content:"";position:absolute;inset:-8px}'+
+    '.csw:active{outline:2px solid #4f8cff;transform:scale(1.15)}';
   document.head.appendChild(st);
 }
-/* ── 選取記憶 ── */
 function kindOf(node){
   var el=(node&&node.nodeType===1)?node:(node&&node.parentElement);
   if(!el||!el.closest)return null;
@@ -12311,19 +12311,21 @@ function kindOf(node){
   if(el.closest('#doc'))return 'doc';
   return null;
 }
+function snapNow(){
+  try{
+    var sel=window.getSelection();
+    if(!sel||!sel.rangeCount||sel.isCollapsed)return;
+    var r=sel.getRangeAt(0);
+    var k=kindOf(r.startContainer);
+    if(k)lastSel={range:r.cloneRange(),kind:k};
+  }catch(e){}
+}
+/* ★ 手機關鍵：點按清選取「之前」攔截快照 */
+document.addEventListener('pointerdown',snapNow,true);
+document.addEventListener('touchstart',snapNow,true);
 var stT=null;
 document.addEventListener('selectionchange',function(){
-  clearTimeout(stT);
-  stT=setTimeout(function(){
-    try{
-      var sel=window.getSelection();
-      if(!sel||!sel.rangeCount||sel.isCollapsed)return;
-      var r=sel.getRangeAt(0);
-      var k=kindOf(r.startContainer);
-      if(!k)return;
-      lastSel={range:r.cloneRange(),kind:k};
-    }catch(e){}
-  },150);
+  clearTimeout(stT);stT=setTimeout(snapNow,150);
 });
 function restoreSel(){
   try{
@@ -12335,7 +12337,6 @@ function restoreSel(){
     return true;
   }catch(e){return false;}
 }
-/* ── 上色：直接包 span（與可用的螢光路徑完全同構，手機不會被 focus 吃選取） ── */
 function lockedIn(n){var el=n&&(n.nodeType===1?n:n.parentElement);return !!(el&&el.closest&&el.closest('.q-lock'));}
 function paintSpan(host,color,asColor){
   var sel=window.getSelection();
@@ -12357,12 +12358,12 @@ function paintSpan(host,color,asColor){
     return true;
   }catch(e){return false;}
 }
-function hostFor(kind,sw,range){
+function hostFor(kind,sw){
   if(kind==='doc')return docEl;
   if(kind==='cmp')return document.getElementById('cmpRightR');
   if(kind==='lib'){
-    if(range){
-      var el=(range.startContainer.nodeType===1)?range.startContainer:range.startContainer.parentElement;
+    if(lastSel){
+      var el=(lastSel.range.startContainer.nodeType===1)?lastSel.range.startContainer:lastSel.range.startContainer.parentElement;
       var cb=el&&el.closest?el.closest('.libq-body'):null;
       if(cb)return cb;
     }
@@ -12372,9 +12373,9 @@ function hostFor(kind,sw,range){
     var w=sw.closest('.win');
     if(!w)return null;
     var rb=w.querySelector('.win-right-body'),b=w.querySelector('.win-body');
-    if(range){
-      if(rb&&rb.contains(range.startContainer))return rb;
-      if(b&&b.contains(range.startContainer))return b;
+    if(lastSel){
+      if(rb&&rb.contains(lastSel.range.startContainer))return rb;
+      if(b&&b.contains(lastSel.range.startContainer))return b;
     }
     return rb||b;
   }
@@ -12388,12 +12389,11 @@ function afterPaint(kind,host,win){
     else if(kind==='cmp'){if(typeof applyCompareEdit==='function')applyCompareEdit(cmpSrc);}
   }catch(e){}
 }
-/* ── 點色塊 ── */
 function act(sw){
   var now=Date.now();
   if(now-lastAct<600)return;
   lastAct=now;
-  var isTxt=sw.classList.contains('txt-swatch');
+  var isTxt=sw.classList.contains('csw-txt');
   var color=sw.dataset.c||(isTxt?'#e11d48':'#ffe58a');
   var need=isTxt?(sw.dataset.kind||'doc'):(sw.closest('#libTools')?'lib':'doc');
   if(!lastSel||lastSel.kind!==need){toast(isTxt?'請先選取要改色的文字':'請先選取要螢光的文字');return;}
@@ -12403,17 +12403,24 @@ function act(sw){
     if(w&&w.dataset.editOn!=='1'){toast('請先點「✏️ 編輯」再改文字顏色');return;}
   }
   if(need==='doc'&&typeof ensureEdit==='function'&&!editMode)ensureEdit();
-  var host=hostFor(need,sw,lastSel.range);
+  var host=hostFor(need,sw);
   if(!host){toast('請先開啟要編輯的內容');return;}
   if(!paintSpan(host,color,isTxt)){toast(isTxt?'請先選取要改色的文字，再點色塊':'請先選取要螢光的文字，再點色塊');return;}
   afterPaint(need,host,sw.closest('.win'));
-  toast(isTxt?'🎨 已套用（v5）':'🖊️ 已標記（v5）');
+  toast(isTxt?'🎨 已套用':'🖊️ 已標記');
 }
-/* ── 事件：document 擷取階段委派＋三路去重 ── */
+/* ── 事件：元素級直接綁（主要）＋document 委派（保險）＋去重 ── */
+function bindEl(sw){
+  if(sw.__b6)return;
+  sw.__b6=1;
+  var h=function(e){e.preventDefault();e.stopPropagation();act(sw);};
+  sw.addEventListener('touchend',h);
+  sw.addEventListener('click',h);
+}
 function mine(e){
   if(!e.target||!e.target.closest)return null;
-  var sw=e.target.closest('.txt-swatch,.hl-swatch');
-  return (sw&&sw.getAttribute('data-v5')==='1')?sw:null;
+  var sw=e.target.closest('.csw');
+  return (sw&&sw.getAttribute('data-v6')==='1')?sw:null;
 }
 document.addEventListener('pointerup',function(e){var sw=mine(e);if(sw)act(sw);},true);
 document.addEventListener('touchend',function(e){
@@ -12422,46 +12429,42 @@ document.addEventListener('touchend',function(e){
   act(sw);
 },true);
 document.addEventListener('click',function(e){var sw=mine(e);if(sw)act(sw);},true);
-/* ── 清掃舊版殘留＋建立 v5 色塊 ── */
+/* ── 清掃＋建立 ── */
 function sweep(){
-  document.querySelectorAll('.txt-swatch,.hl-swatch').forEach(function(sw){
-    if(sw.getAttribute('data-v5')==='1')return;
+  document.querySelectorAll('.csw:not([data-v6="1"]),.txt-swatch,.hl-swatch').forEach(function(sw){
     var p=sw.previousElementSibling;
-    if(p){ if(p.__sw===sw)p.__sw=null; if(p.__hsw===sw)p.__hsw=null; }
+    if(p){if(p.__csw===sw)p.__csw=null;if(p.__cswv6===sw)p.__cswv6=null;}
     sw.remove();
   });
-  document.querySelectorAll('.hlPick').forEach(function(inp){
-    if(inp.getAttribute('data-v5')!=='1')inp.remove();
-  });
+  document.querySelectorAll('.hlPick:not([data-v6="1"])').forEach(function(i){i.remove();});
 }
 function mkTxtSwatch(inp){
-  if(!inp||inp.__swv5)return;
+  if(!inp||inp.__cswv6)return;
   var sw=document.createElement('span');
-  sw.className='hl-btn txt-swatch';
-  sw.setAttribute('data-v5','1');
+  sw.className='csw csw-txt';
+  sw.setAttribute('data-v6','1');
   sw.dataset.c=inp.value||'#e11d48';
   sw.dataset.kind=inp.id==='txtColor'?'doc':(inp.id==='txtColorLib'?'lib':(inp.id==='cmpColor'?'cmp':'win'));
   sw.title='套用自訂顏色（先選取文字再點）';
   sw.style.background=inp.value||'#e11d48';
-  sw.style.display='none';
   inp.parentNode.insertBefore(sw,inp.nextSibling);
-  inp.__swv5=sw;
-  inp.__sw=sw;                 /* 搶佔舊記號：舊 script 的 scan 直接跳過 */
-  var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;sw.style.display='inline-block';};
+  inp.__cswv6=sw;
+  bindEl(sw);
+  var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
 }
 function mkHlSwatch(inp){
-  if(!inp||inp.__hswv5)return;
+  if(!inp||inp.__cswv6)return;
   var sw=document.createElement('span');
-  sw.className='hl-btn hl-swatch';
-  sw.setAttribute('data-v5','1');
+  sw.className='csw csw-hl';
+  sw.setAttribute('data-v6','1');
   sw.dataset.c=inp.value||'#ffe58a';
   sw.title='套用自訂螢光色（先選取文字再點）';
   sw.style.background=inp.value||'#ffe58a';
   inp.parentNode.insertBefore(sw,inp.nextSibling);
-  inp.__hswv5=sw;
-  inp.__hsw=sw;
+  inp.__cswv6=sw;
+  bindEl(sw);
   var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
   inp.addEventListener('input',sync);
   inp.addEventListener('change',sync);
@@ -12469,12 +12472,12 @@ function mkHlSwatch(inp){
 function injectHlPicker(top){
   if(!top)return;
   var inp=top.querySelector('.hlPick');
-  if(inp&&inp.getAttribute('data-v5')!=='1'){inp.remove();inp=null;}
+  if(inp&&inp.getAttribute('data-v6')!=='1'){inp.remove();inp=null;}
   if(inp)return;
   var anchor=top.querySelector('.hl-btn[data-c="#ffb3d1"]');
   if(!anchor)return;
   inp=document.createElement('input');
-  inp.type='color';inp.className='hlPick';inp.setAttribute('data-v5','1');
+  inp.type='color';inp.className='hlPick';inp.setAttribute('data-v6','1');
   inp.value='#ffe58a';inp.title='自訂螢光色';
   anchor.parentNode.insertBefore(inp,anchor.nextSibling);
   mkHlSwatch(inp);
@@ -12487,7 +12490,7 @@ function scan(){
   document.querySelectorAll('.win input.wt-color').forEach(mkTxtSwatch);
 }
 scan();
-setInterval(scan,1500);
+setInterval(scan,1200);
 })();
 </script>
 
