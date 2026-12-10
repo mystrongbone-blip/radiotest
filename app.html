@@ -12274,6 +12274,73 @@ window.applyCompareEdit=function(src){
 })();
 </script>
 
+<script>
+/* ═══ 自訂顏色「套用色塊」v2（桌機＋平板＋手機通吃） ═══
+   問題：①挑色盤會清掉文字選取 ②平板上 mousedown+click 事件序不可靠
+         （iPad Safari 在 mousedown preventDefault 後可能不吃 click）。
+   解法：觸控走 touchend（preventDefault 擋掉幽靈 click，也保住選取），
+         滑鼠走 mousedown+click，兩邊去重；挑色過程即時亮出色塊。
+   涵蓋：#txtColor／#txtColorLib／#cmpColor／跳出框 .wt-color */
+(function(){
+'use strict';
+if(window.__customSwatchV2)return;
+window.__customSwatchV2=1;
+var lastTap=0;
+function mkSwatch(inp){
+  if(!inp||inp.__sw)return;
+  var sw=document.createElement('span');
+  sw.className='hl-btn';
+  sw.title='套用自訂顏色（先選取文字再點）';
+  sw.style.background=inp.value||'#e11d48';
+  sw.style.display='none';
+  sw.style.cursor='pointer';
+  sw.style.touchAction='manipulation';
+  inp.parentNode.insertBefore(sw,inp.nextSibling);
+  inp.__sw=sw;
+  var sync=function(){ sw.style.background=inp.value; sw.style.display='inline-block'; };
+  inp.addEventListener('input',sync);
+  inp.addEventListener('change',sync);
+  /* ── 觸控：touchend 直接近用（preventDefault 擋掉後續幽靈 click＋保住選取） ── */
+  sw.addEventListener('touchend',function(e){
+    e.preventDefault();
+    e.stopPropagation();
+    lastTap=Date.now();
+    apply(inp,inp.value);
+  },false);
+  /* ── 滑鼠：mousedown 守選取＋click 套用（觸控後 800ms 內的幽靈 click 忽略） ── */
+  sw.addEventListener('mousedown',function(e){ e.preventDefault(); });
+  sw.addEventListener('click',function(e){
+    e.preventDefault();
+    e.stopPropagation();
+    if(Date.now()-lastTap<800)return;
+    apply(inp,inp.value);
+  });
+}
+function apply(inp,color){
+  if(inp.id==='txtColor'){ execFmt('foreColor',color); showToast('🎨 自訂顏色已套用'); return; }
+  if(inp.id==='txtColorLib'){ execLibFmt('foreColor',color); showToast('🎨 自訂顏色已套用'); return; }
+  if(inp.id==='cmpColor'){ execCmp('foreColor',color); return; }
+  var w=inp.closest('.win');
+  if(w){
+    var t=w.querySelector('.win-right-body')||w.querySelector('.win-body');
+    if(!t)return;
+    if(w.dataset.editOn!=='1'){ showToast('請先點「✏️ 編輯」再改文字顏色'); return; }
+    t.focus();
+    try{document.execCommand('styleWithCSS',false,true);document.execCommand('foreColor',false,color);}catch(e){}
+    if(typeof w.__sync==='function')w.__sync();
+    showToast('🎨 自訂顏色已套用');
+  }
+}
+function scan(){
+  ['txtColor','txtColorLib','cmpColor'].forEach(function(id){ mkSwatch(document.getElementById(id)); });
+  document.querySelectorAll('.win input.wt-color').forEach(mkSwatch);
+}
+scan();
+setInterval(scan,1500);
+})();
+</script>
+
+
 
 </body>
 </html>
