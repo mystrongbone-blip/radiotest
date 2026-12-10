@@ -12980,5 +12980,38 @@ document.addEventListener('keydown',function(e){if(e.key==='Escape')hide();});
 })();
 </script>
 
+<script>
+/* ═══ app.html 版本自檢 v1（手機版）：版本不同 → 清 SW/快取 → 送回外殼重抓 ═══ */
+(function(){
+'use strict';
+try{
+  if(!(window.MOBILE_INDEX||window.MOBILE_DATA))return;
+  if(sessionStorage.getItem('verCheckDone'))return;
+  sessionStorage.setItem('verCheckDone','1');
+  if(!window.fetch||!window.caches)return;
+  fetch('./version.txt',{cache:'no-store'}).then(function(r){return r.ok?r.text():'';}).then(function(remote){
+    remote=(remote||'').trim();
+    if(!remote)return;
+    var mine=localStorage.getItem('appVer')||'';
+    if(mine===remote){localStorage.setItem('appVer',remote);return;}
+    localStorage.setItem('appVer',remote);
+    if(caches.keys){
+      caches.keys().then(function(ks){
+        return Promise.all(ks.map(function(k){return caches.delete(k);}));
+      }).then(function(){
+        if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){
+          navigator.serviceWorker.getRegistrations().then(function(rs){
+            rs.forEach(function(r){try{r.unregister();}catch(e){}});
+            setTimeout(function(){location.replace('./');},150);
+          }).catch(function(){setTimeout(function(){location.replace('./');},150);});
+        }else{setTimeout(function(){location.replace('./');},150);}
+      }).catch(function(){setTimeout(function(){location.replace('./');},150);});
+    }else{setTimeout(function(){location.replace('./');},150);}
+  }).catch(function(){});   /* 離線：放行，不吃舊快照 */
+}catch(e){}
+})();
+</script>
+
+
 </body>
 </html>
