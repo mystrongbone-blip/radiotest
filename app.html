@@ -655,6 +655,14 @@ mark.srch-cur{background:#ff9d4d !important;color:#fff !important;padding:0}
 #srchPanel button:hover{border-color:#4f8cff}
 </style>
 
+<style>
+/* ═══ 純題目回次的「📝 我的筆記」欄（qnote） ═══ */
+.qnote{background:#FFFDF2;border:2px dashed #eab308;border-radius:10px;padding:10px 12px;margin:16px 0 6px}
+.qnote>b{display:block;color:#8a6d00;font-size:13px;margin-bottom:6px;user-select:none}
+.qnote .qnote-body{background:#fff;border:1px solid #e8cf6e;border-radius:8px;padding:10px 12px;min-height:72px;font-size:16px;line-height:1.8;color:#222;outline:none}
+.qnote .qnote-body:empty::before{content:'在這裡寫這題的筆記、自己的作答或想法…';color:#c3b280}
+</style>
+
 
 </head>
 
@@ -2108,6 +2116,8 @@ $('btnUndo').addEventListener('click',()=>{
     noteRedo.push(noteUndo.pop());
     noteRestore(noteUndo[noteUndo.length-1]);
     showToast('↶ 已復原筆記');
+  }else{
+    showToast('↶ 沒有可復原的步驟');
   }
 });
 $('btnRedo').addEventListener('mousedown',e=>e.preventDefault());
@@ -2117,6 +2127,8 @@ $('btnRedo').addEventListener('click',()=>{
     noteUndo.push(s);
     noteRestore(s);
     showToast('↷ 已重做筆記');
+  }else{
+    showToast('↷ 沒有可重做的步驟');
   }
 });
 function showComparePair(title,leftHtml,rightHtml,src){
@@ -2373,6 +2385,7 @@ function execFmt(cmd,val){
     document.execCommand('styleWithCSS',false,true);
     document.execCommand(cmd,false,val||null);
   }catch(e){}
+  noteSnapNow();          /* 指令後快照：不用等 600ms 的 input 補存 */
   scheduleAutoSave();
 }
 $('btnBold').addEventListener('mousedown',e=>e.preventDefault());
@@ -2417,6 +2430,7 @@ function applyHlToSelection(color){
       sel.addRange(nr);
     }catch(e){}
     try{cleanupEmptySpans(docEl);}catch(e){}
+    noteSnapNow();          /* 螢光筆的「改後快照」：復原才有得退、一次只退一步 */
     scheduleAutoSave();
     showToast('🖊️ 已標記');
     return true;
@@ -2485,6 +2499,7 @@ docEl.addEventListener('click',e=>{
   if(t&&t.style&&t.style.backgroundColor){
     noteSnapNow();
     t.style.backgroundColor='';
+    noteSnapNow();          /* 橡皮擦的「改後快照」 */
     showToast('🧽 已消除該螢光筆標記');
     scheduleAutoSave();
   }
@@ -3867,7 +3882,11 @@ function printPDF(bodyHtml,title){
     'th{background:#FFF3CD;border:1px solid #bbb;padding:8px}'+
     'td{border:1px solid #bbb;padding:8px;vertical-align:top}'+
     '.imgW{display:block;position:relative;margin:12px auto;max-width:100%}.imgW>img{position:absolute;left:50%;top:50%;max-width:none;transform-origin:50% 50%}'+
-    'img{max-width:100%;height:auto}.saveQ{display:none}</style></head><body><h1>'+title+'</h1>'+bodyHtml+'</body></html>';
+'img{max-width:100%;height:auto}.saveQ{display:none}'+
+'.qnote{background:#FFFDF2;border:2px dashed #eab308;border-radius:10px;padding:10px 12px;margin:16px 0 6px}'+
+'.qnote>b{display:block;color:#8a6d00;font-size:13px;margin-bottom:6px}'+
+'.qnote .qnote-body{background:#fff;border:1px solid #e8cf6e;border-radius:8px;padding:10px 12px;min-height:40px}'+
+'</style></head><body><h1>'+title+'</h1>'+bodyHtml+'</body></html>';
   try{
     const iframe=document.createElement('iframe');
     iframe.style.position='fixed';
@@ -4371,7 +4390,17 @@ function buildExamRecordHTML(origText,rec){
     /* ── ⑥ 答案列（唯一新增的列）── */
     html+='<p class="answer">'+(ans&&ans===correct?'✅ ':'❌ ')+'正確答案：'+(correct||'?')+'｜你的答案：'+(ans||'未作答')+'</p>';
     /* ── ⑦ 詳解區：從詳解一字不改照搬（解題思路／選項分析表／相關知識／相似題型）── */
-    (lastB<0?[]:raw.slice(lastB+1)).forEach(function(n){html+=n.outerHTML;});
+    var detailHtml='';
+    (lastB<0?[]:raw.slice(lastB+1)).forEach(function(n){detailHtml+=n.outerHTML;});
+    html+=detailHtml;
+    /* ── ⑧ 只有題目（沒有詳解、也還沒有筆記）→ 題目下方附上「📝 我的筆記」欄 ── */
+    var hasDetail=raw.slice(lastB<0?raw.length:lastB+1).some(function(n){
+      return !!(n.classList&&(n.classList.contains('solution')||n.classList.contains('know')||n.classList.contains('sim')));
+    });
+    var hasNote=detailHtml.indexOf('我的筆記')>=0;
+    if(!hasDetail&&!hasNote){
+      html+='<div class="qnote" contenteditable="false"><b>📝 我的筆記</b><div class="qnote-body" contenteditable="true"></div></div>';
+    }
   });
   return html;
 }
@@ -11959,7 +11988,291 @@ api=function(path,body){
 })();
 </script>
 
+<script>
+/* ══════════ 純題目回次（無詳解）：每題下方自動加「📝 我的筆記」欄 v1 ══════════
+   ① 每題區塊內沒有 .solution/.know/.sim（＝沒有詳解）→ 題目下方插入筆記欄
+   ② 有詳解的題目完全不動（111~115 維持原樣）
+   ③ 直接打字即可（不需先按 ✏️），1.2 秒自動存檔，隨該回筆記一起存
+   ④ 冪等：已存在的筆記欄不會重複；之後補了詳解，舊筆記欄自動搬到該題最後 */
+(function(){
+'use strict';
+if(window.__qNoteV1)return;
+window.__qNoteV1=1;
+function isDetail(el){
+  return !!(el.classList&&(el.classList.contains('solution')||el.classList.contains('know')||el.classList.contains('sim')));
+}
+function blockElems(h){
+  var out=[],n=h.nextSibling;
+  while(n&&!(n.nodeType===1&&n.tagName==='H2')){
+    if(n.nodeType===1)out.push(n);
+    n=n.nextSibling;
+  }
+  return out;
+}
+function makeBox(){
+  var d=document.createElement('div');
+  d.className='memo qnote';                 /* memo＝qLock 的免鎖 class */
+  d.setAttribute('contenteditable','false');
+  d.innerHTML='<b>📝 我的筆記</b><div class="qnote-body" contenteditable="true"></div>';
+  return d;
+}
+function injectQNotes(){
+  if(!current||current.isTrend||current.isQA||current.isExam)return;
+  var heads=docEl.querySelectorAll('h2');
+  var added=0;
+  heads.forEach(function(h){
+    var list=blockElems(h);
+    var hasDetail=list.some(isDetail);
+    var boxEl=null;
+    list.forEach(function(el){ if(el.classList&&el.classList.contains('qnote'))boxEl=el; });
+    if(hasDetail){
+      /* 已補詳解的題目：把舊筆記欄搬到該題最後（內容保留） */
+      if(boxEl){
+        var ref=h;
+        list.forEach(function(el){ if(el!==boxEl)ref=el; });
+        if(ref&&ref.nextSibling!==boxEl)ref.parentNode.insertBefore(boxEl,ref.nextSibling);
+      }
+      return;
+    }
+    if(boxEl)return;                        /* 已有筆記欄：不重複 */
+    var last=h;
+    list.forEach(function(el){last=el;});
+    last.parentNode.insertBefore(makeBox(),last.nextSibling);
+    added++;
+  });
+  /* 整回沒有任何 h2 題號的純題目檔：文件尾端加一個總筆記欄 */
+  if(!heads.length&&!docEl.querySelector('.solution,.know,.sim')&&!docEl.querySelector('.qnote')){
+    docEl.appendChild(makeBox());
+    added++;
+  }
+  if(added){
+    try{noteSnapNow();}catch(e){}
+    try{scheduleAutoSave();}catch(e){}
+  }
+}
+/* 開回之後注入（applyNotes 帶回舊筆記之後跑，不會重複） */
+var orPrev=window.openRound||openRound;
+openRound=async function(subject,rd,applySaved){
+  var r=await orPrev.apply(this,arguments);
+  try{injectQNotes();}catch(e){}
+  return r;
+};
+/* 復原／重做後若筆記欄被退掉，自動補回 */
+var nrPrev=window.noteRestore||noteRestore;
+noteRestore=function(html){
+  var r=nrPrev.apply(this,arguments);
+  try{injectQNotes();}catch(e){}
+  return r;
+};
+/* 不用先按 ✏️ 也能直接打字＋自動存檔 */
+docEl.addEventListener('input',function(e){
+  var t=e.target;
+  if(t&&t.closest&&t.closest('.qnote')){
+    try{noteSnapNow();}catch(err){}
+    scheduleAutoSave();
+  }
+},true);
+/* 未編輯模式點筆記欄：攔掉「請先點擊編輯」提示（編輯模式不攔，橡皮擦照常可用） */
+document.addEventListener('click',function(e){
+  if(editMode)return;
+  if(e.target&&e.target.closest&&e.target.closest('.qnote')){
+    e.stopImmediatePropagation();
+  }
+},true);
+/* 保險：退格/Delete 不許把整個筆記欄刪掉（框內正常打字/刪字不受影響） */
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Backspace'&&e.key!=='Delete')return;
+  if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'))return;
+  var sel=window.getSelection();
+  if(!sel||!sel.rangeCount)return;
+  var r=sel.getRangeAt(0);
+  var inside=function(n){
+    var el=(n&&n.nodeType===1)?n:(n&&n.parentElement);
+    return !!(el&&el.closest&&el.closest('.qnote'));
+  };
+  if(inside(r.startContainer)&&inside(r.endContainer))return;
+  var boxes=docEl.querySelectorAll('.qnote');
+  for(var i=0;i<boxes.length;i++){
+    try{
+      if(r.intersectsNode(boxes[i])){
+        e.preventDefault();
+        showToast('🔒 筆記欄請在框內打字，不可刪除整欄');
+        return;
+      }
+    }catch(err){}
+  }
+},true);
+})();
+</script>
+<script>
+/* ══════════ 跳出框（相似題／趨勢）只有題目時：底部自動加「📝 我的筆記」欄 v1 ══════════
+   ① 內容有題目（h2）但沒有 .solution/.know/.sim → 底部補筆記欄
+   ② 有詳解的跳出框不注入（解析區本來可筆記）
+   ③ 直接打字即可（外層唯讀也照樣可輸入），輸入走彈窗同步中樞存回筆記
+   ④ 冪等：筆記欄已存在不重複；重繪後自動補回 */
+(function(){
+'use strict';
+if(window.__qNoteWinV1)return;
+window.__qNoteWinV1=1;
+function targetOf(w){
+  return w.querySelector('.win-right-body')||w.querySelector('.win-body');
+}
+function makeBox(){
+  var d=document.createElement('div');
+  d.className='memo qnote';                 /* memo＝qLock 的免鎖 class */
+  d.setAttribute('contenteditable','false');
+  d.innerHTML='<b>📝 我的筆記</b><div class="qnote-body" contenteditable="true"></div>';
+  return d;
+}
+function ensureIn(w){
+  var t=targetOf(w);
+  if(!t||!t.isConnected)return;
+  if(document.activeElement&&t.contains(document.activeElement))return;  /* 正在打字不打擾 */
+  if(!t.querySelector('h2'))return;                 /* 沒有題目結構不注入 */
+  if(t.querySelector('.solution,.know,.sim'))return;/* 有詳解：不注入 */
+  var box=t.querySelector('.qnote');
+  if(!box){
+    box=makeBox();
+    t.appendChild(box);
+  }else if(box!==t.lastElementChild){
+    t.appendChild(box);                             /* 保險：永遠在最後（保留內容） */
+  }
+  /* 綁定輸入同步（繞過外層唯讀）：打字 → 走彈窗同步中樞存回筆記 */
+  var body=box.querySelector('.qnote-body');
+  if(body&&!body.__qnb){
+    body.__qnb=1;
+    body.addEventListener('input',function(){
+      clearTimeout(w._qnbT);
+      w._qnbT=setTimeout(function(){
+        try{ if(typeof w.__sync==='function')w.__sync(); }catch(e){}
+      },600);
+    });
+  }
+}
+setInterval(function(){
+  document.querySelectorAll('.win[data-wkey]').forEach(ensureIn);
+},1200);
+/* 保險：退格/Delete 不許把跳出框的整個筆記欄刪掉（框內正常打字/刪字不受影響） */
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Backspace'&&e.key!=='Delete')return;
+  if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'))return;
+  var sel=window.getSelection();
+  if(!sel||!sel.rangeCount)return;
+  var r=sel.getRangeAt(0);
+  var inBox=function(n){
+    var el=(n&&n.nodeType===1)?n:(n&&n.parentElement);
+    return !!(el&&el.closest&&el.closest('.win .qnote'));
+  };
+  if(inBox(r.startContainer)&&inBox(r.endContainer))return;
+  var boxes=document.querySelectorAll('.win .qnote');
+  for(var i=0;i<boxes.length;i++){
+    try{
+      if(r.intersectsNode(boxes[i])){
+        e.preventDefault();
+        showToast('🔒 筆記欄請在框內打字，不可刪除整欄');
+        return;
+      }
+    }catch(err){}
+  }
+},true);
+})();
+</script>
 
+<script>
+/* ══════════ 考題趨勢／品保整理：⚖️ 筆記/原始對照 v1 ══════════
+   ① 趨勢、品保頁顯示「⚖️ 筆記/詳解對照」按鈕（離開頁面自動藏，原邏輯不動）
+   ② 左欄＝原始檔內容（無筆記），右欄＝目前內容＋筆記，可編輯
+   ③ 右欄改完自動套回主頁並存檔（趨勢／品保存檔流程照舊）
+   ④ 對照視窗內沿用趨勢／品保配色（scoped 到 .cv-doc，不影響其他頁面） */
+(function(){
+'use strict';
+if(window.__cmpTrendV1)return;
+window.__cmpTrendV1=1;
+/* 對照窗內的趨勢／品保配色：把 head 裡的 scoped CSS 複製一份改指到 .cv-doc */
+function scopeCssFor(){
+  try{
+    if(current&&current.isQA){
+      var s=document.getElementById('qaScopedCss');
+      return s?s.textContent.replace(/#doc \.qa-scope/g,'#compareView .cv-doc .qa-scope'):'';
+    }
+    if(current&&current.isTrend){
+      var t=document.getElementById('trendStyle');
+      return t?t.textContent.replace(/#doc \.trend-scope/g,'#compareView .cv-doc .trend-scope'):'';
+    }
+  }catch(e){}
+  return '';
+}
+function applyScopeCss(){
+  var old=document.getElementById('cmpScopeCss');
+  if(old)old.remove();
+  var css=scopeCssFor();
+  if(!css)return;
+  var st=document.createElement('style');
+  st.id='cmpScopeCss';
+  st.textContent=css;
+  document.head.appendChild(st);
+}
+/* ② 攔截對照鈕：趨勢／品保走專用流程；詳解閱讀走原邏輯 */
+var bcPrev=$('btnCompare').onclick;
+$('btnCompare').onclick=async function(){
+  if(!current||!current.isTrend)return bcPrev?bcPrev.apply(this,arguments):undefined;
+  showToast('⚖️ 正在開啟對照…');
+  var leftHtml='';
+  if(current.file){
+    try{
+      var r=await api('/api/round',{file:current.file});
+      if(r&&r.ok&&r.html)leftHtml=r.html;
+    }catch(e){}
+  }
+  if(!leftHtml){showToast('找不到原始檔（請確認原始 HTML 還在筆記資料夾）');return;}
+  /* ★ 左欄也要包上 scope 外殼，才吃得到趨勢／品保的專屬樣式（與主頁同構） */
+  leftHtml=current.isQA
+    ? '<div class="qa-scope">'+leftHtml+'</div>'
+    : '<div class="trend-scope">'+leftHtml+'</div>';
+  showComparePair(
+    '【'+current.subject+' '+current.label+'】筆記/原始對照',
+    leftHtml,
+    docEl.innerHTML,
+    {type:'round',num:getCurrentQuestionNum()||0}
+  );
+  applyScopeCss();
+};
+/* ① 趨勢／品保頁顯示對照鈕 */
+var otPrev=window.openTrend;
+window.openTrend=async function(){
+  var r=await otPrev.apply(this,arguments);
+  try{ if(current&&current.isTrend)$('btnCompare').style.display=''; }catch(e){}
+  return r;
+};
+var oqPrev=window.openQA;
+if(typeof oqPrev==='function'){
+  window.openQA=async function(){
+    var r=await oqPrev.apply(this,arguments);
+    try{ if(current&&current.isTrend)$('btnCompare').style.display=''; }catch(e){}
+    return r;
+  };
+}
+/* ③ 右欄編輯 → 套回主頁＋存檔（趨勢／品保專用；其他類型走原邏輯） */
+var acePrev=window.applyCompareEdit;
+window.applyCompareEdit=function(src){
+  if(src&&src.type==='round'&&current&&current.isTrend){
+    var cv=document.getElementById('compareView');
+    if(!cv)return;
+    noteSnapNow();
+    docEl.innerHTML=$('cmpRightR').innerHTML;
+    try{convertDocToExamStyle(docEl);}catch(e){}
+    try{enhanceSimilarLinks(docEl);}catch(e){}
+    try{ if(!current.isQA){try{trendLinkify(docEl);}catch(e){}} }catch(e){}
+    try{imgRenderAll(docEl);}catch(e){}
+    try{buildQnav();}catch(e){}
+    saveNotes();
+    showToast('📝 筆記已套用並儲存');
+    return;
+  }
+  return acePrev.apply(this,arguments);
+};
+})();
+</script>
 
 
 </body>
