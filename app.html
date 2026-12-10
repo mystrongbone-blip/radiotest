@@ -12274,72 +12274,544 @@ window.applyCompareEdit=function(src){
 })();
 </script>
 
+<style>
+/* 自訂色塊：放大熱區＋按壓回饋（手機點得到、點了看得出） */
+.txt-swatch,.hl-swatch{position:relative;cursor:pointer}
+.txt-swatch::after,.hl-swatch::after{content:'';position:absolute;inset:-9px}
+.txt-swatch:active,.hl-swatch:active{outline:2px solid #4f8cff;transform:scale(1.15)}
+</style>
 <script>
-/* ═══ 自訂顏色「套用色塊」v2（桌機＋平板＋手機通吃） ═══
-   問題：①挑色盤會清掉文字選取 ②平板上 mousedown+click 事件序不可靠
-         （iPad Safari 在 mousedown preventDefault 後可能不吃 click）。
-   解法：觸控走 touchend（preventDefault 擋掉幽靈 click，也保住選取），
-         滑鼠走 mousedown+click，兩邊去重；挑色過程即時亮出色塊。
-   涵蓋：#txtColor／#txtColorLib／#cmpColor／跳出框 .wt-color */
+/* ═══ 自訂顏色／螢光色塊 v3：選取記憶＋大熱區＋三保險事件（手機／平板／電腦通吃） ═══
+   ① selectionchange 記住最後一次的文字選取（手機點按鈕會清選取 → 點色塊時自動還原再套用）
+   ② 色塊熱區放大（::after 外擴 9px），手機偏移的點按也命中
+   ③ pointerup／touchend／click 三路＋600ms 去重，任何瀏覽器都收到一次
+   涵蓋：文字顏色（#txtColor/#txtColorLib/#cmpColor/.wt-color）＋螢光挑色格（自動注入） */
 (function(){
 'use strict';
-if(window.__customSwatchV2)return;
-window.__customSwatchV2=1;
-var lastTap=0;
-function mkSwatch(inp){
-  if(!inp||inp.__sw)return;
-  var sw=document.createElement('span');
-  sw.className='hl-btn';
-  sw.title='套用自訂顏色（先選取文字再點）';
-  sw.style.background=inp.value||'#e11d48';
-  sw.style.display='none';
-  sw.style.cursor='pointer';
-  sw.style.touchAction='manipulation';
-  inp.parentNode.insertBefore(sw,inp.nextSibling);
-  inp.__sw=sw;
-  var sync=function(){ sw.style.background=inp.value; sw.style.display='inline-block'; };
-  inp.addEventListener('input',sync);
-  inp.addEventListener('change',sync);
-  /* ── 觸控：touchend 直接近用（preventDefault 擋掉後續幽靈 click＋保住選取） ── */
-  sw.addEventListener('touchend',function(e){
-    e.preventDefault();
-    e.stopPropagation();
-    lastTap=Date.now();
-    apply(inp,inp.value);
-  },false);
-  /* ── 滑鼠：mousedown 守選取＋click 套用（觸控後 800ms 內的幽靈 click 忽略） ── */
-  sw.addEventListener('mousedown',function(e){ e.preventDefault(); });
-  sw.addEventListener('click',function(e){
-    e.preventDefault();
-    e.stopPropagation();
-    if(Date.now()-lastTap<800)return;
-    apply(inp,inp.value);
-  });
+if(window.__colorToolsV3)return;
+window.__colorToolsV3=1;
+var lastSel=null,lastAct=0;
+function toast(m){try{showToast(m);}catch(e){}}
+function $id(id){return document.getElementById(id)}
+/* ── ① 選取記憶 ── */
+function kindOf(node){
+  var el=(node&&node.nodeType===1)?node:(node&&node.parentElement);
+  if(!el||!el.closest)return null;
+  if(el.closest('.win'))return 'win';
+  if(el.closest('#compareView'))return 'cmp';
+  if(el.closest('.libq-body'))return 'lib';
+  if(el.closest('#doc'))return 'doc';
+  return null;
 }
-function apply(inp,color){
-  if(inp.id==='txtColor'){ execFmt('foreColor',color); showToast('🎨 自訂顏色已套用'); return; }
-  if(inp.id==='txtColorLib'){ execLibFmt('foreColor',color); showToast('🎨 自訂顏色已套用'); return; }
-  if(inp.id==='cmpColor'){ execCmp('foreColor',color); return; }
-  var w=inp.closest('.win');
-  if(w){
-    var t=w.querySelector('.win-right-body')||w.querySelector('.win-body');
-    if(!t)return;
-    if(w.dataset.editOn!=='1'){ showToast('請先點「✏️ 編輯」再改文字顏色'); return; }
-    t.focus();
-    try{document.execCommand('styleWithCSS',false,true);document.execCommand('foreColor',false,color);}catch(e){}
-    if(typeof w.__sync==='function')w.__sync();
-    showToast('🎨 自訂顏色已套用');
+var stT=null;
+document.addEventListener('selectionchange',function(){
+  clearTimeout(stT);
+  stT=setTimeout(function(){
+    try{
+      var sel=window.getSelection();
+      if(!sel||!sel.rangeCount||sel.isCollapsed)return;
+      var r=sel.getRangeAt(0);
+      var k=kindOf(r.startContainer);
+      if(!k)return;
+      lastSel={range:r.cloneRange(),kind:k};
+    }catch(e){}
+  },150);
+});
+function restoreSel(){
+  try{
+    if(!lastSel)return false;
+    var r=lastSel.range;
+    if(!r.startContainer||!r.startContainer.isConnected)return false;
+    var sel=window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return true;
+  }catch(e){return false;}
+}
+/* ── 螢光上色（沿用主閱讀頁同款機制） ── */
+function lockedIn(n){var el=n&&(n.nodeType===1?n:n.parentElement);return !!(el&&el.closest&&el.closest('.q-lock'));}
+function paint(host,color){
+  var sel=window.getSelection();
+  if(!sel||!sel.rangeCount||sel.isCollapsed)return false;
+  var r=sel.getRangeAt(0);
+  if(!host||!host.contains(r.startContainer)||!host.contains(r.endContainer))return false;
+  if(lockedIn(r.startContainer)||lockedIn(r.endContainer)){toast('🔒 題目／選項／答案區不可上色');return false;}
+  var frag=r.cloneContents();
+  if(!(frag.textContent||'').trim()&&!frag.querySelector('img'))return false;
+  try{
+    var ex=r.extractContents();
+    var sp=document.createElement('span');sp.style.backgroundColor=color;sp.appendChild(ex);
+    r.insertNode(sp);
+    sel.removeAllRanges();
+    var nr=document.createRange();nr.selectNodeContents(sp);sel.addRange(nr);
+    if(typeof cleanupEmptySpans==='function'){try{cleanupEmptySpans(host);}catch(e){}}
+    return true;
+  }catch(e){return false;}
+}
+function afterPaint(kind,host,node){
+  try{
+    if(kind==='doc'){noteSnapNow();scheduleAutoSave();}
+    else if(kind==='lib'){var c=host&&host.closest?host.closest('.libq'):null;if(c&&typeof markDirty==='function')markDirty(c);}
+    else if(kind==='win'){if(node&&typeof node.__sync==='function')node.__sync();else if(host)host.dispatchEvent(new Event('input',{bubbles:true}));}
+    else if(kind==='cmp'){if(typeof applyCompareEdit==='function')applyCompareEdit(cmpSrc);}
+  }catch(e){}
+  toast('🖊️ 已標記');
+}
+/* ── ③ 點色塊 ── */
+function act(sw){
+  var now=Date.now();
+  if(now-lastAct<600)return;          /* 去重：三路事件只吃第一次 */
+  lastAct=now;
+  if(sw.classList.contains('txt-swatch')){
+    var color=sw.dataset.c||'#e11d48';
+    var need=sw.dataset.kind||'doc';
+    if(!lastSel||lastSel.kind!==need){toast('請先選取要改色的文字');return;}
+    if(!restoreSel()){toast('選取已失效，請重新選取文字');return;}
+    if(need==='doc'){execFmt('foreColor',color);toast('🎨 自訂顏色已套用');}
+    else if(need==='lib'){execLibFmt('foreColor',color);toast('🎨 自訂顏色已套用');}
+    else if(need==='cmp'){execCmp('foreColor',color);}
+    else if(need==='win'){
+      var w=sw.closest('.win');
+      var t=w?(w.querySelector('.win-right-body')||w.querySelector('.win-body')):null;
+      if(!t)return;
+      if(w.dataset.editOn!=='1'){toast('請先點「✏️ 編輯」再改文字顏色');return;}
+      t.focus();
+      try{document.execCommand('styleWithCSS',false,true);document.execCommand('foreColor',false,color);}catch(e){}
+      if(typeof w.__sync==='function')w.__sync();
+      toast('🎨 自訂顏色已套用');
+    }
+  }else{ /* 螢光色塊 */
+    var color=sw.dataset.c||'#ffe58a';
+    var need=sw.closest('#libTools')?'lib':'doc';
+    if(!lastSel||lastSel.kind!==need){toast('請先選取要螢光的文字');return;}
+    if(!restoreSel()){toast('選取已失效，請重新選取文字');return;}
+    var host=need==='lib'?(typeof activeLibBody==='function'?activeLibBody():null):docEl;
+    var info={host:host,kind:need};
+    if(!paint(host,color)){toast('請先選取要螢光的文字，再點螢光色塊');return;}
+    afterPaint(need,host,null);
   }
 }
+function bindSwatch(sw){
+  if(sw.__b3)return;
+  sw.__b3=1;
+  var h=function(e){e.preventDefault();e.stopPropagation();act(sw);};
+  sw.addEventListener('pointerup',h);
+  sw.addEventListener('touchend',h);   /* 無 PointerEvent 的舊機保底；去重擋掉重複 */
+  sw.addEventListener('click',h);      /* 滑鼠 */
+}
+/* ── 色塊產生 ── */
+function mkTxtSwatch(inp){
+  if(!inp||inp.__sw)return;
+  var sw=document.createElement('span');
+  sw.className='hl-btn txt-swatch';
+  sw.dataset.c=inp.value||'#e11d48';
+  sw.dataset.kind=inp.id==='txtColor'?'doc':(inp.id==='txtColorLib'?'lib':(inp.id==='cmpColor'?'cmp':'win'));
+  sw.title='套用自訂顏色（先選取文字再點）';
+  sw.style.background=inp.value||'#e11d48';
+  sw.style.display='none';             /* 挑過色才出現 */
+  inp.parentNode.insertBefore(sw,inp.nextSibling);
+  inp.__sw=sw;
+  var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;sw.style.display='inline-block';};
+  inp.addEventListener('input',sync);
+  inp.addEventListener('change',sync);
+  bindSwatch(sw);
+}
+function mkHlSwatch(inp){
+  if(!inp||inp.__hsw)return;
+  var sw=document.createElement('span');
+  sw.className='hl-btn hl-swatch';
+  sw.dataset.c=inp.value||'#ffe58a';
+  sw.title='套用自訂螢光色（先選取文字再點）';
+  sw.style.background=inp.value||'#ffe58a';
+  inp.parentNode.insertBefore(sw,inp.nextSibling);
+  inp.__hsw=sw;
+  var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
+  inp.addEventListener('input',sync);
+  inp.addEventListener('change',sync);
+  bindSwatch(sw);
+}
+/* ── 螢光挑色格：自動補在五個螢光色格後面（詳解＋試題庫工具列） ── */
+function injectHlPicker(top){
+  if(!top||top.querySelector('.hlPick'))return;
+  var anchor=top.querySelector('.hl-btn[data-c="#ffb3d1"]');
+  if(!anchor)return;
+  var inp=document.createElement('input');
+  inp.type='color';inp.className='hlPick';inp.value='#ffe58a';inp.title='自訂螢光色';
+  anchor.parentNode.insertBefore(inp,anchor.nextSibling);
+  mkHlSwatch(inp);
+}
 function scan(){
-  ['txtColor','txtColorLib','cmpColor'].forEach(function(id){ mkSwatch(document.getElementById(id)); });
-  document.querySelectorAll('.win input.wt-color').forEach(mkSwatch);
+  injectHlPicker($id('viewTop'));
+  injectHlPicker($id('libTools'));
+  ['txtColor','txtColorLib','cmpColor'].forEach(function(id){mkTxtSwatch($id(id));});
+  document.querySelectorAll('.win input.wt-color').forEach(mkTxtSwatch);
 }
 scan();
 setInterval(scan,1500);
 })();
 </script>
 
+<script>
+/* ═══ 橡皮擦強化 v1：往上爬逐層清除 ═══
+   舊橡皮擦只清「被點到那一層」的 inline 底色 → 螢光疊多層／點在粗體等內層時消不掉。
+   本補丁在 capture 階段先處理：從點擊處往上爬到內容容器，逐層拔掉底色
+   （含 <font bgcolor> 屬性形式），清完攔住舊處理器。
+   四個區域通吃：詳解閱讀／我的試題庫／⚖️對照右欄／相似題跳出框。 */
+(function(){
+'use strict';
+if(window.__eraserClimbV1)return;
+window.__eraserClimbV1=1;
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t||!t.closest)return;
+  if(t.closest('.anim-lock'))return;                 /* 動畫與互動區不動 */
+  var host=null,mode=false,after=null,before=null;
+  if(t.closest('#cmpRightR')){                       /* 對照右欄 */
+    mode=!!(typeof cmpEraser!=='undefined'&&cmpEraser);
+    host=document.getElementById('cmpRightR');
+    after=function(){setTimeout(function(){try{applyCompareEdit(cmpSrc);}catch(err){}},200);};
+  }else if(t.closest('.win')){                       /* 相似題跳出框 */
+    var w=t.closest('.win');
+    var eb=w.querySelector('.wt-eraser');
+    mode=!!(eb&&eb.classList.contains('on'));
+    host=w.querySelector('.win-body')||w.querySelector('.win-right-body');
+    after=function(){try{if(typeof w.__sync==='function')w.__sync();}catch(err){}};
+  }else if(t.closest('.libq-body')){                 /* 我的試題庫 */
+    mode=!!(typeof eraserModeLib!=='undefined'&&eraserModeLib);
+    host=t.closest('.libq-body');
+    after=function(){var c=t.closest('.libq');try{if(c&&typeof markDirty==='function')markDirty(c);}catch(err){}};
+  }else{                                             /* 詳解閱讀 */
+    mode=!!(typeof eraserMode!=='undefined'&&eraserMode)&&typeof editMode!=='undefined'&&editMode;
+    host=docEl;
+    before=function(){try{noteSnapNow();}catch(err){}};   /* 復原堆疊：清除前快照 */
+    after=function(){try{scheduleAutoSave();}catch(err){}};
+  }
+  if(!mode||!host||!host.contains(t))return;
+  /* 第一輪：收集「這一點到容器之間」所有帶底色的層 */
+  var nodes=[],n=t;
+  while(n&&host.contains(n)){
+    if(n.nodeType===1){
+      var has=(n.style&&(n.style.backgroundColor||n.style.background))||
+              (n.tagName==='FONT'&&n.getAttribute('bgcolor'));
+      if(has)nodes.push(n);
+    }
+    if(n===host)break;
+    n=n.parentNode;
+  }
+  if(!nodes.length)return;                /* 沒東西可清 → 交回舊處理器（同樣靜默） */
+  try{if(before)before();}catch(err){}
+  nodes.forEach(function(el){
+    if(el.style){el.style.backgroundColor='';el.style.background='';}
+    if(el.tagName==='FONT')el.removeAttribute('bgcolor');
+  });
+  showToast('🧽 已消除螢光標記');
+  try{if(after)after();}catch(err){}
+  e.preventDefault();
+  e.stopPropagation();                    /* 攔住舊橡皮擦，避免雙重行為 */
+},true);
+})();
+</script>
+<script>
+/* ══════════ 螢光筆不蓋文字顏色 v1：cleanupEmptySpans 無損化 ══════════
+   舊版：合併相鄰 span 時用 textContent「攤平」→ 螢光框隔壁的彩色字 span 被刪掉，
+         造成「上完螢光後，原本有顏色的字變回黑色」（有時連螢光都被吃掉）。
+   新版：①只刪真正空的 span（原本行為保留）
+         ②相鄰 span 只在 style 屬性與 class 完全相同時才合併，並用搬移子節點
+           取代攤平 → 顏色、螢光、粗斜體全部保留。
+   覆蓋所有呼叫點：詳解閱讀、A+/A-、螢光筆（按鈕與拖曳）、跳出框、對照、試題庫。 */
+(function(){
+'use strict';
+if(window.__safeSpansV1)return;
+window.__safeSpansV1=1;
+window.cleanupEmptySpans=function(root){
+  const scope=root||docEl;
+  if(!scope)return;
+  const styleKey=el=>(el.getAttribute('style')||'').replace(/\s+/g,'').toLowerCase();
+  /* ① 空 span 移除 */
+  scope.querySelectorAll('span').forEach(function(s){
+    if(!s.textContent.trim()&&!s.querySelector('img,br'))s.remove();
+  });
+  /* ② span 前後純空白文字節點移除 */
+  scope.querySelectorAll('span').forEach(function(s){
+    let n=s.previousSibling;
+    while(n&&n.nodeType===3&&!n.nodeValue.trim()){
+      n.parentNode.removeChild(n);
+      n=s.previousSibling;
+    }
+    n=s.nextSibling;
+    while(n&&n.nodeType===3&&!n.nodeValue.trim()){
+      n.parentNode.removeChild(n);
+      n=s.nextSibling;
+    }
+  });
+  /* ③ 相鄰合併：無損版（樣式相同才合併；搬子節點、不攤平文字） */
+  scope.querySelectorAll('span').forEach(function(s){
+    let n=s.nextSibling;
+    while(n&&n.nodeType===3&&!n.nodeValue.trim()){
+      n.parentNode.removeChild(n);
+      n=s.nextSibling;
+    }
+    if(n&&n.nodeType===1&&n.tagName==='SPAN'
+       &&n.className===s.className
+       &&styleKey(n)===styleKey(s)){
+      while(n.firstChild)s.appendChild(n.firstChild);
+      n.remove();
+    }
+  });
+  scope.querySelectorAll('.exam-opt span,.exam-opt div,.options.exam-style span').forEach(function(el){
+    if(!el.textContent.trim()&&!el.querySelector('img,br'))el.remove();
+  });
+  scope.querySelectorAll('.exam-opt').forEach(function(opt){
+    [...opt.childNodes].forEach(function(n){
+      if(n.nodeType===3&&!n.nodeValue.trim())n.parentNode.removeChild(n);
+    });
+  });
+};
+})();
+</script>
+<script>
+/* ══════════ 跳出框（相似題／趨勢）自訂文字色＋自訂螢光色＋橡皮擦 v1 ══════════
+   ① 每個跳出框工具列自動補「自訂螢光色」挑色盤＋套用色塊
+      （有選字→點色塊直接套用；沒選字→切換拖曳上色模式）
+   ② 自訂文字顏色（wt-color）挑完色直接套到選取字（選取記憶自動還原）
+   ③ 拖曳螢光統一由本模組管理（修好原本按色塊後拖曳沒反應的問題）
+   ④ 編輯狀態與 ✏️ 按鈕一致；題目／選項／答案鎖定區照樣擋
+   ⑤ 橡皮擦沿用工具列 🧽 按鈕（多層螢光一次清除）；ESC 可退出拖曳模式 */
+(function(){
+'use strict';
+if(window.__winColorV1)return;
+window.__winColorV1=1;
+function targetOf(w){
+  return w.querySelector('.win-right-body')||w.querySelector('.win-body');
+}
+function ensureEdit(w){
+  var t=targetOf(w);
+  if(!t)return null;
+  if(w.dataset.editOn!=='1'){
+    w.dataset.editOn='1';
+    t.setAttribute('contenteditable','true');
+    t.contentEditable='true';
+    var b=w.querySelector('.wt-edit');
+    if(b)b.classList.add('on');
+  }
+  return t;
+}
+function syncHlButtons(w,active){
+  var tools=w.querySelector('.win-tools');
+  if(!tools)return;
+  var hl=tools.querySelector('.wt-hl');
+  if(hl)hl.classList.toggle('on',active===hl);
+  tools.querySelectorAll('.wt-hlc').forEach(function(b){b.classList.toggle('on',active===b);});
+  var sw=tools.querySelector('.wt-hlsw');
+  if(sw)sw.classList.toggle('on',active===sw);
+}
+/* ── 跳出框選取記憶：點挑色盤時選取常被清掉 → 套用前自動還原 ── */
+var winSel=null,selT=null;
+document.addEventListener('selectionchange',function(){
+  clearTimeout(selT);
+  selT=setTimeout(function(){
+    try{
+      var sel=window.getSelection();
+      if(!sel||!sel.rangeCount||sel.isCollapsed)return;
+      var r=sel.getRangeAt(0);
+      var el=(r.startContainer.nodeType===1)?r.startContainer:r.startContainer.parentElement;
+      var w=el&&el.closest?el.closest('.win'):null;
+      if(!w)return;
+      var t=targetOf(w);
+      if(!t||!t.contains(r.startContainer))return;
+      winSel={w:w,range:r.cloneRange()};
+    }catch(e){}
+  },150);
+});
+function restoreWinSel(w){
+  try{
+    if(!winSel||winSel.w!==w)return false;
+    var r=winSel.range;
+    if(!r.startContainer||!r.startContainer.isConnected)return false;
+    var t=targetOf(w);
+    if(!t||!t.contains(r.startContainer)||!t.contains(r.endContainer))return false;
+    var sel=window.getSelection();
+    sel.removeAllRanges();sel.addRange(r);
+    return true;
+  }catch(e){return false;}
+}
+function selIn(w){
+  var sel=window.getSelection();
+  if(!sel||!sel.rangeCount||sel.isCollapsed)return null;
+  var r=sel.getRangeAt(0),t=targetOf(w);
+  if(!t||!t.contains(r.startContainer)||!t.contains(r.endContainer))return null;
+  return sel;
+}
+/* ── ① 注入自訂螢光色挑色盤＋色塊 ── */
+function injectWinHlPick(w){
+  var tools=w.querySelector('.win-tools');
+  if(!tools||tools.querySelector('.wt-hlpick'))return;
+  var hlcs=tools.querySelectorAll('.wt-hlc');
+  var anchor=hlcs.length?hlcs[hlcs.length-1]:tools.querySelector('.wt-hl');
+  if(!anchor)return;
+  var inp=document.createElement('input');
+  inp.type='color';inp.className='wt-hlpick';inp.value='#ffe58a';inp.title='自訂螢光色';
+  anchor.parentNode.insertBefore(inp,anchor.nextSibling);
+  var sw=document.createElement('span');
+  sw.className='hl-btn wt-hlsw';
+  sw.dataset.c=inp.value;
+  sw.style.background=inp.value;
+  sw.title='套用自訂螢光色（先選字再點；沒選字＝切換拖曳上色）';
+  inp.parentNode.insertBefore(sw,inp.nextSibling);
+  var sync=function(){sw.dataset.c=inp.value;sw.style.background=inp.value;};
+  inp.addEventListener('input',sync);
+  inp.addEventListener('change',sync);
+}
+function scanWins(){document.querySelectorAll('.win').forEach(injectWinHlPick);}
+scanWins();
+setInterval(scanWins,1200);
+/* ── ② 🖊️ 螢光筆鈕：拖曳模式統一管理 ── */
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('.win .wt-hl'):null;
+  if(!b)return;
+  var w=b.closest('.win');
+  if(!w)return;
+  e.preventDefault();
+  e.stopPropagation();
+  var t=targetOf(w);
+  if(!t)return;
+  var on=!t.classList.contains('hl-mode');
+  t.classList.toggle('hl-mode',on);
+  w.__hlDragOn=on;
+  syncHlButtons(w,on?b:null);
+  if(on){ensureEdit(w);showToast('🖊️ 拖曳劃過文字上色（再點一次關閉）');}
+  else showToast('已關閉拖曳上色');
+},true);
+/* ── ③ 五個螢光色塊：有選字直接套用；沒選字切拖曳（並記住顏色） ── */
+document.addEventListener('mousedown',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('.win .wt-hlc'):null;
+  if(!b)return;
+  var w=b.closest('.win');
+  if(!w)return;
+  var t=targetOf(w);
+  w.__hlWas=t?t.classList.contains('hl-mode'):false;
+  var sel=selIn(w);
+  if(sel&&w.dataset.editOn!=='1')ensureEdit(w);   /* 先開編輯，套色才會成功 */
+},true);
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('.win .wt-hlc'):null;
+  if(!b)return;
+  var w=b.closest('.win');
+  if(!w)return;
+  e.stopPropagation();
+  var t=targetOf(w);
+  if(!t)return;
+  var now=t.classList.contains('hl-mode');
+  if(now===w.__hlWas)return;            /* 有選字的套用路徑：類別沒變，不動 */
+  w.__hlDragOn=now;                     /* 沒選字＝切換拖曳模式 */
+  w.__hlColor=b.dataset.c||'#ffe58a';
+  try{hlColor=w.__hlColor;}catch(err){}
+  syncHlButtons(w,now?b:null);
+  if(now){ensureEdit(w);showToast('🖊️ 拖曳劃過文字上色（再點一次關閉）');}
+  else showToast('已關閉拖曳上色');
+},true);
+/* ── ④ 自訂螢光色塊 ── */
+document.addEventListener('mousedown',function(e){
+  var sw=e.target&&e.target.closest?e.target.closest('.win .wt-hlsw'):null;
+  if(sw)e.preventDefault();
+},true);
+document.addEventListener('click',function(e){
+  var sw=e.target&&e.target.closest?e.target.closest('.win .wt-hlsw'):null;
+  if(!sw)return;
+  var w=sw.closest('.win');
+  if(!w)return;
+  e.preventDefault();
+  e.stopPropagation();
+  var color=sw.dataset.c||'#ffe58a';
+  w.__hlColor=color;
+  try{hlColor=color;}catch(err){}
+  var t=targetOf(w);
+  if(!t)return;
+  var sel=selIn(w);
+  if(!sel&&restoreWinSel(w))sel=selIn(w);
+  if(sel){
+    ensureEdit(w);
+    t.focus();
+    try{
+      document.execCommand('styleWithCSS',false,true);
+      document.execCommand('hiliteColor',false,color);
+    }catch(err){}
+    try{window.getSelection().removeAllRanges();}catch(err){}
+    if(typeof w.__sync==='function')w.__sync();
+    showToast('🖊️ 已標記');
+  }else{
+    var on=!t.classList.contains('hl-mode');
+    t.classList.toggle('hl-mode',on);
+    w.__hlDragOn=on;
+    syncHlButtons(w,on?sw:null);
+    if(on){ensureEdit(w);showToast('🖊️ 拖曳劃過文字上色（再點一次關閉）');}
+    else showToast('已關閉拖曳上色');
+  }
+},true);
+/* ── ⑤ 拖曳上色：hl-mode 開著的跳出框，劃過即上色 ── */
+document.addEventListener('mouseup',function(){
+  document.querySelectorAll('.win').forEach(function(w){
+    if(!w.__hlDragOn)return;
+    var t=targetOf(w);
+    if(!t||!t.classList.contains('hl-mode')){w.__hlDragOn=false;return;}
+    var sel=window.getSelection();
+    if(!sel||!sel.rangeCount||sel.isCollapsed)return;
+    var r=sel.getRangeAt(0);
+    if(!t.contains(r.startContainer)||!t.contains(r.endContainer))return;
+    t.focus();
+    try{
+      document.execCommand('styleWithCSS',false,true);
+      document.execCommand('hiliteColor',false,w.__hlColor||'#ffe58a');
+    }catch(err){}
+    try{sel.removeAllRanges();}catch(err){}
+    if(typeof w.__sync==='function')w.__sync();
+    showToast('🖊️ 已標記');
+  });
+});
+/* ── ⑥ 自訂文字顏色（wt-color）：挑完色直接套到選取字 ── */
+document.addEventListener('change',function(e){
+  var inp=e.target;
+  if(!inp||!inp.matches||!inp.matches('.win input.wt-color'))return;
+  var w=inp.closest('.win');
+  if(!w)return;
+  var color=inp.value;
+  if(inp.__sw){
+    inp.__sw.dataset.c=color;
+    inp.__sw.style.background=color;
+    inp.__sw.style.display='inline-block';
+  }
+  var t=ensureEdit(w);
+  if(!t)return;
+  var sel=selIn(w);
+  if(!sel&&restoreWinSel(w))sel=selIn(w);
+  if(!sel){
+    showToast('請先選取文字，再挑自訂顏色');
+    e.stopImmediatePropagation();
+    return;
+  }
+  t.focus();
+  try{
+    document.execCommand('styleWithCSS',false,true);
+    document.execCommand('foreColor',false,color);
+  }catch(err){}
+  if(typeof w.__sync==='function')w.__sync();
+  showToast('🎨 自訂顏色已套用');
+  e.stopImmediatePropagation();   /* 攔掉舊 handler（避免沒選取時空轉／重複套用） */
+},true);
+/* ── ⑦ ESC 退出跳出框拖曳模式 ── */
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  document.querySelectorAll('.win').forEach(function(w){
+    var t=targetOf(w);
+    if(t&&t.classList.contains('hl-mode')){
+      t.classList.remove('hl-mode');
+      w.__hlDragOn=false;
+      syncHlButtons(w,null);
+    }
+  });
+});
+})();
+</script>
 
 
 </body>
