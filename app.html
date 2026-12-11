@@ -5208,13 +5208,13 @@ function showBackupHelpModal(){
       '<p style="margin:6px 0 0;color:#8a0f22">手機版的筆記、試題庫、考試紀錄<b>不是存在手機的檔案資料夾</b>，而是存在<b>你使用的瀏覽器（如 Chrome、Safari、三星瀏覽器）</b>的儲存空間內。</p>'+
       '<ul style="margin:6px 0 0;padding-left:18px;color:#8a0f22">'+
         '<li><b>關閉瀏覽器／重開機</b> → 資料<b>不會</b>消失 ✅</li>'+
-        '<li><b>手機「設定 → 清除瀏覽資料」</b> → 筆記／試題庫／考試紀錄<b>會全部不見</b> 💥</li>'+
+        '<li><b>手機「設定 → 清除瀏覽資料」</b> → 筆記／試題庫／考試紀錄<b>會全部不見</b> 慘...</li>'+
         '<li><b>改用「另一個瀏覽器」開啟</b>（例如 Chrome 改用三星瀏覽器）→ <b>看不到資料</b>（各自獨立）</li>'+
         '<li><b>換手機</b> → 資料<b>不會跟隨</b>（除非先匯出備份）</li>'+
       '</ul>'+
       '<p style="margin:6px 0 0;color:#8a0f22">👉 <b>因此請務必定期按「💾 匯出備份」，把資料存到自己的 Google Drive</b>（或電腦），這樣就算清瀏覽資料、換瀏覽器、換手機都能還原！</p>'+
     '</div>'+
-    '<p style="margin:8px 0 4px"><b>💡 核心觀念：</b></p>'+
+    '<p style="margin:8px 0 4px"><b>💡 備份原理：</b></p>'+
     '<ul style="margin:4px 0 8px;padding-left:18px">'+
       '<li><b>「匯出備份」</b>＝ 把全部資料（筆記＋試題庫＋試卷＋考試紀錄＋趨勢筆記）打包成 <b>1 個 JSON 檔</b></li>'+
       '<li><b>「匯入備份」</b>＝ 把該檔的全部資料還原</li>'+
@@ -13008,6 +13008,447 @@ try{
       }).catch(function(){setTimeout(function(){location.replace('./');},150);});
     }else{setTimeout(function(){location.replace('./');},150);}
   }).catch(function(){});   /* 離線：放行，不吃舊快照 */
+}catch(e){}
+})();
+</script>
+
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   💾 備份進度動畫 v2 ＋ 匯入防覆蓋（貼 </body> 前最尾端）
+   ① 匯出／匯入全程動畫（擋點擋鍵盤，完成前點不到其他地方）
+   ② 匯入期間舉旗 __bkHold：攔掉 saveNotes/autoSavePaper/
+      flushNotesNow/flushNotesKeepalive/flushLibNow 所有自動存檔，
+      reload 觸發的 pagehide 也寫不回舊資料
+   ③ 匯入後讀回驗證：讀回是舊內容 → 提示完全關閉重開 exe
+   ══════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+if(window.__bkAnimV2)return;
+window.__bkAnimV2=1;
+window.__bkHold=false;
+if(typeof window.__bkImporting==='undefined')window.__bkImporting=false;
+
+/* ── 0. 存檔防覆蓋：動畫期間（含匯入後到重整前）所有自動存檔一律跳過 ── */
+['saveNotes','autoSavePaper','flushNotesNow','flushNotesKeepalive'].forEach(function(fn){
+  const prev=window[fn];
+  if(typeof prev!=='function')return;
+  const wrapped=function(){
+    if(window.__bkHold)return (fn==='saveNotes'||fn==='autoSavePaper')?Promise.resolve():undefined;
+    return prev.apply(this,arguments);
+  };
+  try{window[fn]=wrapped;}catch(e){}
+});
+try{
+  const fl=window.flushLibNow;
+  if(typeof fl==='function'){
+    window.flushLibNow=function(){
+      if(window.__bkHold)return Promise.resolve(0);
+      return fl.apply(this,arguments);
+    };
+  }
+}catch(e){}
+
+/* ── 1. 進度視窗 UI ── */
+let bkUI=null,bkTick=null,bkStart=0,bkGoHomeAfter=false;
+function ensureCss(){
+  if(document.getElementById('bkAnimCss'))return;
+  const st=document.createElement('style');
+  st.id='bkAnimCss';
+  st.textContent=
+    '.bk-spin{width:20px;height:20px;border:3px solid #33405a;border-top-color:#4f8cff;border-radius:50%;animation:bkSpin .8s linear infinite;flex:none}'+
+    '.bk-minispin{display:inline-block;width:10px;height:10px;border:2px solid #33405a;border-top-color:#6ea8ff;border-radius:50%;animation:bkSpin .8s linear infinite;vertical-align:-1px}'+
+    '@keyframes bkSpin{to{transform:rotate(360deg)}}'+
+    '#bkAnimBar{animation:bkFlow 1.1s linear infinite}'+
+    '@keyframes bkFlow{0%{margin-left:-40%}100%{margin-left:100%}}';
+  document.head.appendChild(st);
+}
+function bkShow(title,steps){
+  bkHide();
+  ensureCss();
+  const ov=document.createElement('div');
+  ov.id='bkAnimOv';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(8,10,16,.66);z-index:2147483000;display:flex;align-items:center;justify-content:center;font-family:"Segoe UI","Microsoft JhengHei","PingFang TC",system-ui,sans-serif';
+  const card=document.createElement('div');
+  card.style.cssText='background:#1f2937;color:#fff;border-radius:14px;padding:22px 24px;width:380px;max-width:92vw;box-shadow:0 14px 44px rgba(0,0,0,.65)';
+  card.innerHTML=
+    '<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">'+
+      '<div class="bk-spin" id="bkAnimSpin"></div>'+
+      '<div style="font-size:16px;font-weight:700" id="bkAnimTitle"></div>'+
+    '</div>'+
+    '<div id="bkAnimSteps" style="font-size:13px;line-height:2.1"></div>'+
+    '<div style="margin-top:12px;height:8px;background:#2b2d38;border-radius:99px;overflow:hidden">'+
+      '<div id="bkAnimBar" style="height:100%;width:35%;background:linear-gradient(90deg,#4f8cff,#6ea8ff);border-radius:99px"></div>'+
+    '</div>'+
+    '<div style="display:flex;justify-content:space-between;gap:10px;margin-top:8px;font-size:12px;color:#8b93a7;min-height:16px">'+
+      '<span id="bkAnimMsg" style="word-break:break-word;max-height:56px;overflow:auto"></span>'+
+      '<span id="bkAnimSec" style="flex:none">0 秒</span>'+
+    '</div>'+
+    '<div style="margin-top:10px;font-size:11px;color:#6b7280">處理中請勿關閉程式；視窗關閉前其他按鈕皆鎖定</div>'+
+    '<div id="bkAnimFoot" style="display:none;margin-top:12px;text-align:right">'+
+      '<button id="bkAnimClose" style="background:#4f8cff;border:none;color:#fff;border-radius:8px;padding:7px 20px;font-size:13px;cursor:pointer;font-weight:700">關閉</button>'+
+    '</div>';
+  ov.appendChild(card);
+  document.body.appendChild(ov);
+  ov.querySelector('#bkAnimTitle').textContent=title||'';
+  const listEl=ov.querySelector('#bkAnimSteps');
+  listEl.innerHTML=(steps||[]).map(function(s){
+    return '<div class="bk-step" data-step="'+s.k+'">'+
+      '<span class="bk-ico" style="width:18px;text-align:center;flex:none">○</span>'+
+      '<span class="bk-lb" style="color:#8b93a7"></span></div>';
+  }).join('');
+  (steps||[]).forEach(function(s){
+    const lb=listEl.querySelector('[data-step="'+s.k+'"] .bk-lb');
+    if(lb)lb.textContent=s.label;
+  });
+  bkUI={ov:ov,listEl:listEl};
+  bkStart=Date.now();
+  bkTick=setInterval(function(){
+    if(!bkUI)return;
+    const el=bkUI.ov.querySelector('#bkAnimSec');
+    if(el)el.textContent=Math.floor((Date.now()-bkStart)/1000)+' 秒';
+    if(!bkUI.ov.isConnected)document.body.appendChild(bkUI.ov);  /* 被清掉就補回 */
+  },500);
+  ov.addEventListener('click',function(e){
+    if(e.target&&e.target.id==='bkAnimClose'){
+      const go=bkGoHomeAfter;
+      bkHide();
+      if(go){bkGoHomeAfter=false;try{goHome();}catch(e2){}}
+    }
+  });
+  bkBar(0);
+}
+function bkStep(k,state){
+  if(!bkUI)return;
+  const row=bkUI.listEl.querySelector('[data-step="'+k+'"]');
+  if(!row)return;
+  row.classList.remove('run','done','fail');
+  if(state)row.classList.add(state);
+  const ico=row.querySelector('.bk-ico');
+  const lb=row.querySelector('.bk-lb');
+  if(state==='done'){ico.textContent='✓';ico.style.color='#39d98a';lb.style.color='#cfe8dd';}
+  else if(state==='fail'){ico.textContent='✕';ico.style.color='#ff6b81';lb.style.color='#ff6b81';}
+  else if(state==='run'){ico.innerHTML='<span class="bk-minispin"></span>';lb.style.color='#fff';}
+  else{ico.textContent='○';lb.style.color='#8b93a7';}
+}
+function bkBar(pct){
+  if(!bkUI)return;
+  const b=bkUI.ov.querySelector('#bkAnimBar');
+  if(!b)return;
+  if(pct&&pct>0){b.style.animation='none';b.style.width=Math.max(2,Math.min(100,Math.round(pct)))+'%';}
+  else{b.style.animation='';b.style.width='35%';}
+}
+function bkMsg(t){if(bkUI){const m=bkUI.ov.querySelector('#bkAnimMsg');if(m)m.textContent=t||'';}}
+function bkSetTitle(t){if(bkUI){const el=bkUI.ov.querySelector('#bkAnimTitle');if(el)el.textContent=t;}}
+function bkFinish(ok,title,msg,keepHold){
+  if(!bkUI)return;
+  if(bkTick){clearInterval(bkTick);bkTick=null;}
+  const run=bkUI.listEl.querySelector('.bk-step.run');
+  if(run)bkStep(run.dataset.step,ok?'done':'fail');
+  bkSetTitle(title);
+  bkMsg(msg||'');
+  bkBar(100);
+  const sp=bkUI.ov.querySelector('#bkAnimSpin');
+  if(sp){
+    sp.classList.remove('bk-spin');
+    sp.style.cssText='width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;font-weight:900;font-size:14px;color:#fff;background:'+(ok?'#0e9f6e':'#e11d48');
+    sp.textContent=ok?'✓':'✕';
+  }
+  const foot=bkUI.ov.querySelector('#bkAnimFoot');
+  if(foot)foot.style.display='block';
+  if(!keepHold){window.__bkHold=false;window.__bkImporting=false;}
+}
+function bkHide(){
+  if(bkTick){clearInterval(bkTick);bkTick=null;}
+  const ov=document.getElementById('bkAnimOv');
+  if(ov)ov.remove();
+  bkUI=null;
+  window.__bkHold=false;
+}
+/* 動畫開著時：擋快速鍵與 F5，避免中途觸發存檔或重整 */
+document.addEventListener('keydown',function(e){
+  if(!bkUI)return;
+  if((e.ctrlKey||e.metaKey)||e.key==='F5'){e.preventDefault();e.stopPropagation();}
+},true);
+const tick=function(){return new Promise(function(r){setTimeout(r,0);});};
+
+/* ── 2. 圖庫逐張寫入（帶進度） ── */
+async function galWriteAllP(items,onProg){
+  if(!Array.isArray(items)||!items.length)return 0;
+  let db=null;
+  try{db=await galleryDB();}catch(e){return 0;}
+  if(!db)return 0;
+  let n=0;
+  for(let i=0;i<items.length;i++){
+    const it=items[i];
+    n+=await new Promise(function(res){
+      try{
+        if(!it||typeof it.data!=='string'){res(0);return;}
+        const b64=it.data.split(',')[1]||'';
+        const bin=atob(b64);
+        const buf=new Uint8Array(bin.length);
+        for(let j=0;j<bin.length;j++)buf[j]=bin.charCodeAt(j);
+        const blob=new Blob([buf],{type:'image/png'});
+        const stableId=it.id||('g'+(it.ts||Date.now())+'_'+String(it.name||'').replace(/\s+/g,'_').slice(0,40));
+        const tx=db.transaction('shots','readwrite');
+        tx.objectStore('shots').put({id:stableId,name:it.name||'圖片',ts:it.ts||Date.now(),blob:blob});
+        tx.oncomplete=function(){res(1);};
+        tx.onerror=function(){res(0);};
+      }catch(e){res(0);}
+    });
+    if(onProg)onProg(i+1,items.length,n);
+  }
+  try{db.close();}catch(e){}
+  return n;
+}
+
+/* ── 3. 從備份抽一筆筆記當驗證樣本 ── */
+function normTxt(s){return String(s||'').replace(/\s+/g,'');}
+function findNoteSample(obj){
+  if(!obj||typeof obj!=='object')return null;
+  function textOf(v){
+    if(typeof v==='string')return v;
+    if(v&&typeof v==='object'&&typeof v.text==='string')return v.text;
+    return '';
+  }
+  function scan(map){
+    if(!map||typeof map!=='object')return null;
+    for(const k in map){
+      if(!Object.prototype.hasOwnProperty.call(map,k))continue;
+      const t=textOf(map[k]);
+      if(t&&normTxt(t).length>60){
+        let key=String(k);
+        if(key.indexOf('note:')===0)key=key.slice(5);
+        return {key:key,text:t};
+      }
+    }
+    return null;
+  }
+  if(obj.notes){
+    const s=scan(obj.notes);
+    if(s)return s;
+    for(const k in obj.notes){
+      const v=obj.notes[k];
+      if(v&&typeof v==='object'&&typeof v.text!=='string'){
+        const s2=scan(v);
+        if(s2)return s2;
+      }
+    }
+  }
+  return null;
+}
+function looksStale(backText,sampleText){
+  const a=normTxt(backText),b=normTxt(sampleText);
+  if(!a)return false;                     /* 讀不到 → 無法判斷，當通過 */
+  if(a===b)return false;
+  const head=b.slice(0,300);
+  if(head&&a.indexOf(head)>=0)return false;
+  return true;
+}
+
+/* ── 4. 匯出（動畫版） ── */
+async function bkExport(){
+  if(window.__bkHold)return;
+  window.__bkHold=true;
+  const dstr=new Date().toISOString().slice(0,10);
+  bkShow('💾 匯出備份中…',[
+    {k:'pack',label:'整理筆記／試題庫／考試紀錄'},
+    {k:'gal',label:'讀取擺位模擬圖庫'},
+    {k:'save',label:'存檔／下載'}
+  ]);
+  try{
+    bkStep('pack','run');
+    bkMsg('如在「另存新檔」視窗，請選擇儲存位置…');
+    let serverPath=null,explicitFail=null,exportData=null;
+    try{
+      const r=await api('/api/export_backup_file',{});
+      if(r&&r.ok&&r.path)serverPath=r.path;
+      else if(r&&r.ok===false&&r.msg&&r.msg!=='unknown(手機版)')explicitFail=r.msg;
+    }catch(e){}
+    if(explicitFail){
+      bkFinish(false,'❌ 匯出失敗',explicitFail);
+      showToast('❌ '+explicitFail);
+      return;
+    }
+    if(!serverPath){
+      const r2=await api('/api/export_backup',{});
+      if(!r2||!r2.ok||!r2.data){
+        bkFinish(false,'❌ 匯出失敗','讀取資料失敗');
+        showToast('❌ 匯出失敗');
+        return;
+      }
+      exportData=r2.data;
+    }
+    bkStep('pack','done');
+    bkStep('gal','run');
+    const gal=await galleryReadAll();
+    const items=[];
+    for(let i=0;i<gal.length;i++){
+      bkMsg('讀取圖庫 '+(i+1)+'/'+gal.length+' 張');
+      const data=await blobToDataURL(gal[i].blob);
+      if(data)items.push({id:gal[i].id,name:gal[i].name,ts:gal[i].ts,data:data});
+      bkBar(((i+1)/Math.max(1,gal.length))*100);
+      await tick();
+    }
+    bkStep('gal','done');
+    bkStep('save','run');
+    if(serverPath){
+      if(items.length){
+        dlBlob(new Blob([JSON.stringify({v:1,items:items})],{type:'application/json'}),
+          '放射師國考神器-圖庫-'+dstr+'.json');
+        await tick();
+        bkStep('save','done');
+        bkFinish(true,'✅ 匯出完成','備份已存到：'+serverPath+'；圖庫 '+items.length+' 張已另存，請兩個檔案一起保管');
+        showToast('✅ 備份已存到：'+serverPath+'；圖庫 '+items.length+' 張已另存');
+      }else{
+        bkStep('save','done');
+        bkFinish(true,'✅ 匯出完成','備份已存到：'+serverPath);
+        showToast('✅ 備份已存到：'+serverPath);
+      }
+      return;
+    }
+    if(items.length){
+      exportData.posimGallery=items;
+      bkMsg('圖庫 '+items.length+' 張已併入備份');
+    }
+    const json=JSON.stringify(exportData,null,1);
+    const blob=new Blob([json],{type:'application/json'});
+    const fname='放射師國考神器-備份-'+dstr+'.json';
+    const file=new File([blob],fname,{type:'application/json'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      bkMsg('跳出分享選單時，請選 Google Drive…');
+      try{
+        await navigator.share({files:[file],title:'放射師國考神器備份'});
+        bkStep('save','done');
+        bkFinish(true,'✅ 匯出完成','已分享（含圖庫 '+items.length+' 張）');
+        showToast('✅ 備份已分享（含圖庫 '+items.length+' 張）');
+        return;
+      }catch(e){
+        if(e&&e.name==='AbortError'){bkHide();return;}
+      }
+    }
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download=fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    await tick();
+    bkStep('save','done');
+    bkFinish(true,'✅ 匯出完成','備份已下載（含圖庫 '+items.length+' 張）');
+    showToast('✅ 備份已下載（含圖庫 '+items.length+' 張）');
+  }catch(e){
+    bkFinish(false,'❌ 匯出失敗',String((e&&e.message)||e).slice(0,120));
+    showToast('❌ 匯出失敗：'+((e&&e.message)||e));
+  }
+}
+
+/* ── 5. 匯入（動畫版＋防覆蓋＋讀回驗證） ── */
+async function bkImport(){
+  if(window.__bkHold)return;
+  const inp=document.createElement('input');
+  inp.type='file';
+  inp.accept='.json,application/json';
+  inp.oncancel=function(){try{inp.remove();}catch(e){}};
+  inp.onchange=async()=>{
+    const f=inp.files[0];
+    try{inp.remove();}catch(e){}
+    if(!f)return;
+    if(!confirm('匯入會覆蓋同名的筆記/試題庫/試卷/考試紀錄；圖庫為合併（同張不重複）。確定繼續？'))return;
+    /* ★ 從這一刻起舉旗：所有自動存檔出口全部封鎖，舊畫面資料寫不回去 */
+    window.__bkHold=true;
+    window.__bkImporting=true;
+    try{clearTimeout(autoTimer);}catch(e){}
+    try{clearTimeout(autoTimerLib);}catch(e){}
+    try{clearTimeout(examDraftTimer);}catch(e){}
+    bkShow('📥 匯入備份中…',[
+      {k:'read',label:'讀取備份檔'},
+      {k:'gal',label:'還原擺位模擬圖庫'},
+      {k:'write',label:'寫入筆記／試題庫／考試紀錄'},
+      {k:'verify',label:'驗證寫入結果'}
+    ]);
+    try{
+      bkStep('read','run');
+      const txt=await f.text();
+      bkStep('read','done');
+      bkMsg('解析資料…');
+      const obj=JSON.parse(txt);
+      let gal=null;
+      if(obj&&Array.isArray(obj.posimGallery)){gal=obj.posimGallery;delete obj.posimGallery;}
+      else if(obj&&obj.v===1&&Array.isArray(obj.items)){gal=obj.items;}
+      bkStep('gal','run');
+      let gN=0;
+      if(gal&&gal.length){
+        gN=await galWriteAllP(gal,function(done,total){
+          bkBar((done/total)*100);
+          bkMsg('圖庫 '+done+'/'+total+' 張');
+        });
+      }
+      bkStep('gal','done');
+      bkBar(0);
+      bkStep('write','run');
+      bkMsg(gN?('圖庫已還原 '+gN+' 張，寫入資料中…'):'寫入資料中…');
+      const r=await api('/api/import_backup',{data:obj});
+      if(!(r&&r.ok)){
+        bkFinish(false,'❌ 匯入失敗',(r&&r.msg)||'伺服器未接受這份備份');
+        showToast('❌ 匯入失敗');
+        return;
+      }
+      bkStep('write','done');
+      bkStep('verify','run');
+      bkMsg('已寫入 '+r.count+' 筆，讀回驗證…');
+      const sample=findNoteSample(obj);
+      let stale=false;
+      if(sample){
+        try{
+          const got=await api('/api/notes',{key:sample.key});
+          const back=(got&&got.data&&got.data.text)||'';
+          if(looksStale(back,sample.text))stale=true;
+        }catch(e){}
+      }
+      if(stale){
+        /* 讀回還是舊的＝exe 記憶體快取未刷新：不重整，請完整關閉重開 */
+        try{current=null;notes={};}catch(e){}
+        try{bkSnooze=true;}catch(e){}
+        bkGoHomeAfter=true;
+        bkFinish(false,'⚠️ 請完整關閉程式後重開',
+          '匯入已完成，但讀回驗證發現伺服器回傳的還是舊筆記（快取未刷新）。請完全關閉本程式後重新開啟，匯入的資料才會出現；重開前請勿繼續編輯。',
+          true);
+        showToast('⚠️ 匯入完成但讀回是舊資料：請完全關閉程式後重開');
+        return;
+      }
+      bkStep('verify','done');
+      try{current=null;notes={};}catch(e){}
+      try{bkSnooze=true;}catch(e){}
+      bkFinish(true,'✅ 匯入完成',
+        '已匯入 '+r.count+' 筆'+(gN?('，圖庫 '+gN+' 張'):'')+'；即將重新整理…',true);
+      showToast('✅ 已匯入 '+r.count+' 筆資料');
+      setTimeout(function(){location.reload();},1000);
+    }catch(e){
+      bkFinish(false,'❌ 匯入失敗','不是有效的備份檔（'+String((e&&e.message)||e).slice(0,80)+'）');
+      showToast('❌ 不是有效的備份檔');
+    }
+  };
+  inp.click();
+}
+
+/* ── 6. 接管入口：window capture 攔按鈕（比其他 document capture 補丁早）＋重綁全域 ── */
+window.addEventListener('click',function(e){
+  if(!e.target||!e.target.closest)return;
+  const b=e.target.closest('#btnBackup,#btnRestore');
+  if(!b)return;
+  e.preventDefault();
+  e.stopPropagation();
+  if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+  if(b.id==='btnBackup')bkExport();else bkImport();
+},true);
+window.exportBackup=bkExport;
+window.restoreBackup=bkImport;
+try{
+  const bb=document.getElementById('btnBackup');
+  const br=document.getElementById('btnRestore');
+  if(bb)bb.onclick=bkExport;
+  if(br)br.onclick=bkImport;
 }catch(e){}
 })();
 </script>
