@@ -689,7 +689,7 @@ mark.srch-cur{background:#ff9d4d !important;color:#fff !important;padding:0}
   <button id="btnHelp" class="tool" style="display:block;margin:10px auto 0;font-size:15px;padding:10px 0;width:260px;text-align:center;font-weight:700;background:#4f8cff;border-color:#4f8cff;color:#fff;border-radius:10px;box-shadow:0 4px 12px rgba(79,140,255,.35)">📖 功能介紹</button>
   <button id="btnFeedback" class="tool" style="display:block;margin:10px auto 0;font-size:15px;padding:10px 0;width:260px;text-align:center;font-weight:700;background:#f59e0b;border-color:#f59e0b;color:#111827;border-radius:10px;box-shadow:0 4px 12px rgba(245,158,11,.35)" onclick="window.open('https://forms.gle/QfkEr6xvBvWeYUuF6','_blank')">❤️ 意見回饋</button>
   <button id="btnBugReport" class="tool" style="display:block;margin:10px auto 0;font-size:15px;padding:10px 0;width:260px;text-align:center;font-weight:700;background:#3a4048;border-color:#3a4048;color:#fff;border-radius:10px;box-shadow:0 4px 12px rgba(0,0,0,.35)" onclick="window.open('https://forms.gle/8zStdoevkFtCdtBi6','_blank')">🔧 問題回報</button>
-
+<button id="btnBugReport" class="tool" style="display:block;margin:10px auto 0;font-size:15px;padding:10px 0;width:260px;text-align:center;font-weight:700;background:#a78bfa;border-color:#a78bfa;color:#fff;border-radius:10px;box-shadow:0 4px 12px rgba(0,0,0,.35)" onclick="window.open('https://forms.gle/YaLJaJeCrq4LLTue9','_blank')">✨ 更新公告</button>
 
 
   <div id="socialLinks" style="display:flex;justify-content:center;align-items:center;gap:16px;margin-top:12px">
@@ -9135,7 +9135,7 @@ var IMG_CHEST = { type:'hu16', src:'data:application/octet-stream;base64,FvwU/Bb
       var cap = st.cell.querySelector('.cap'); if (!cap) return;
       if (cap.textContent.indexOf(suffix) < 0) cap.textContent += suffix;
     }
-    /* ── 哆啦呦噠加固 1：內嵌真實 HU（Int16 base64）→ 還原邊長；成功回 true、失敗回 false ── */
+    /* ── 哆啦呦噠加固 1：內嵌模擬 HU（Int16 base64）→ 還原邊長；成功回 true、失敗回 false ── */
     function loadHU16(key, uri) {
       var st = cells[key]; if (!st || !st.ctx) return false;
       try {
@@ -9155,7 +9155,7 @@ var IMG_CHEST = { type:'hu16', src:'data:application/octet-stream;base64,FvwU/Bb
         st.cv.width = S; st.cv.height = S;
         st.ctx.clearRect(0,0,S,S);
         st.img = st.ctx.createImageData(S,S);
-        setCap(key, '（模擬示意圖）');
+        setCap(key, '（僅供學習參考，非臨床診斷依據）');
         return true;
       } catch(e){ return false; }
     }
@@ -13450,6 +13450,553 @@ try{
   if(bb)bb.onclick=bkExport;
   if(br)br.onclick=bkImport;
 }catch(e){}
+})();
+</script>
+
+
+
+
+<script>
+/* ══════════ 匯入備份消毒 v1（防 XSS）══════════
+   攻擊面：匯入他人提供的備份 JSON → 裡面的筆記／試卷／考試紀錄 HTML 會被
+   innerHTML 進頁面；printPDF 用 document.write 寫入 iframe（<script> 會執行）。
+   攔兩個漏斗：
+     ① api('/api/import_backup') 送出前，整包深度消毒（所有匯入版本都經這裡）
+     ② galleryWriteAll 圖庫寫入前，data URL 白名單驗證
+   保留正常內容：data:image/...（筆記貼圖）、<a href="#">（相似題連結）、
+   表格、<style>、SMIL 動畫屬性全部不動。 */
+(function(){
+'use strict';
+if(window.__bkSanitizeV1)return;
+window.__bkSanitizeV1=1;
+var nFix=0;
+function bump(){nFix++;}
+var DEAD_TAGS=/^<\s*\/?\s*(script|iframe|object|embed|base|link)\b/i;
+var URL_ATTRS='href|src|action|formaction|xlink:href|poster|background|data|dynsrc|lowsrc|srcset|values|to|from|by';
+var IMG_DATA=/^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|svg\+xml);base64,[A-Za-z0-9+\/=]+$/i;
+/* entity 解碼（防 &#106;avascript: 這種變體寫法） */
+function entDecode(s){
+  return String(s)
+    .replace(/&#x([0-9a-f]+);?/gi,function(_,h){var c=parseInt(h,16);return (c>0&&c<0x110000)?String.fromCharCode(c):_;})
+    .replace(/&#(\d+);?/g,function(_,d){var c=parseInt(d,10);return (c>0&&c<0x110000)?String.fromCharCode(c):_;})
+    .replace(/&tab;/gi,'\t').replace(/&newline;/gi,'\n');
+}
+function isEvilUrl(v){
+  var d=entDecode(v).replace(/[\s\u0000-\u001f]+/g,'').toLowerCase();
+  if(d.indexOf('javascript:')===0||d.indexOf('vbscript:')===0)return true;
+  if(d.indexOf('data:')===0&&!IMG_DATA.test(d))return true;   /* data: 只放行圖片 */
+  return false;
+}
+/* ── 單一標籤：拔 on*= 事件、拔 javascript:/vbscript:/data:非圖片 URL ── */
+function scrubTag(tag){
+  if(DEAD_TAGS.test(tag)){bump();return '';}
+  var out=tag.replace(/\s+on[a-zA-Z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,function(){bump();return '';});
+  var re=new RegExp('\\s(?:'+URL_ATTRS+')\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s>]+)','gi');
+  out=out.replace(re,function(m){
+    var eq=m.indexOf('='),val=m.slice(eq+1).trim().replace(/^["']/,'').replace(/["']$/,'');
+    if(isEvilUrl(val)){bump();return m.slice(0,eq+1)+'"#"';}
+    return m;
+  });
+  return out;
+}
+/* ── 整段 HTML 消毒 ── */
+function scrubHtml(s){
+  if(typeof s!=='string')return s;
+  if(s.indexOf('<')<0&&s.indexOf('&')<0)return s;   /* 純文字／base64 快速通道 */
+  s=s.replace(/<[a-zA-Z][^>]*>/g,scrubTag);
+  s=s.replace(/<\/\s*(?:script|iframe|object|embed|base|link)\s*>/gi,function(){bump();return '';});
+  /* 保險：未閉合標籤殘留的帶引號事件處理器 */
+  s=s.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi,function(){bump();return '';});
+  return s;
+}
+function deepSan(o,depth){
+  if(depth>12)return o;
+  if(typeof o==='string')return scrubHtml(o);
+  if(Array.isArray(o)){for(var i=0;i<o.length;i++)o[i]=deepSan(o[i],depth+1);return o;}
+  if(o&&typeof o==='object'){
+    for(var k in o){
+      if(!Object.prototype.hasOwnProperty.call(o,k))continue;
+      o[k]=deepSan(o[k],depth+1);
+    }
+    return o;
+  }
+  return o;
+}
+/* ── 圖庫：data URL 白名單 + 名稱變純文字 ── */
+function scrubPlain(s){
+  return String(s).replace(/<[^>]*>/g,'').replace(/[<>"'`]/g,'').replace(/[\u0000-\u001f]/g,'').trim();
+}
+function sanGallery(items){
+  if(!Array.isArray(items))return items;
+  var out=[],drop=0;
+  items.forEach(function(it){
+    try{
+      if(!it||typeof it!=='object'){drop++;return;}
+      if(typeof it.data!=='string'||!IMG_DATA.test(it.data)){drop++;return;}
+      out.push({
+        id:scrubPlain(it.id||'').slice(0,120)||('g'+Date.now()+'_'+out.length),
+        name:scrubPlain(it.name==null?'圖片':it.name).slice(0,80)||'圖片',
+        ts:(parseInt(it.ts,10)||Date.now()),
+        data:it.data
+      });
+    }catch(e){drop++;}
+  });
+  if(drop>0)bump();
+  return out;
+}
+/* ── 漏斗①：import_backup 送出前整包消毒 ── */
+var api0=api;
+api=function(path,body){
+  try{
+    if(path==='/api/import_backup'&&body&&body.data&&typeof body.data==='object'){
+      nFix=0;
+      var d=body.data;
+      if(Array.isArray(d.posimGallery))d.posimGallery=sanGallery(d.posimGallery);
+      if(d.v===1&&Array.isArray(d.items))d.items=sanGallery(d.items);
+      body.data=deepSan(d,0);
+      showToast(nFix>0?('🛡️ 備份已消毒：清除 '+nFix+' 個可疑片段'):'🛡️ 備份安全檢查通過');
+    }
+  }catch(e){}
+  return api0.apply(this,arguments);
+};
+window.api=api;
+/* ── 漏斗②：圖庫寫入（獨立圖庫 JSON 走這條，不經 import_backup）── */
+if(typeof galleryWriteAll==='function'){
+  var gwa0=galleryWriteAll;
+  window.galleryWriteAll=galleryWriteAll=function(items){
+    try{
+      nFix=0;
+      items=sanGallery(items);
+      if(nFix>0)showToast('🛡️ 圖庫消毒：移除 '+nFix+' 個可疑項目');
+    }catch(e){}
+    return gwa0.apply(this,arguments);
+  };
+}
+window.__sanitizeBackupHtml=scrubHtml;
+})();
+</script>
+
+
+<script>
+/* ===== 隱私同意攔截 v1（輸入金鑰前須勾選同意） ===== */
+(function(){
+'use strict';
+var LS_KEY='gk_privacy_ok';
+var TXT='同意 : 本程式會將金鑰與裝置碼傳送至驗證伺服器，僅用於確認授權與管理裝置數量。絕不收集您的筆記、作答與使用內容（這些皆僅存於您的裝置，請記得定時備份）。';
+var row=null, cb=null;
+
+function lockEl(){
+  var kl=document.getElementById('keyLock');
+  if(!kl) return null;
+  var cs=getComputedStyle(kl);
+  if(!cs || cs.display==='none' || cs.visibility==='hidden') return null;
+  return kl;
+}
+function consented(){ try{return localStorage.getItem(LS_KEY)==='1';}catch(e){return false;} }
+function setConsent(v){ try{ if(v) localStorage.setItem(LS_KEY,'1'); else localStorage.removeItem(LS_KEY);}catch(e){} }
+
+function applyState(){
+  var kl=lockEl(); if(!kl||!row) return;
+  var ok=consented();
+  var btns=kl.querySelectorAll('button');
+  for(var i=0;i<btns.length;i++){ btns[i].disabled=!ok; }
+}
+
+function ensureRow(){
+  var kl=lockEl(); if(!kl) return;
+  row=document.getElementById('gkPrivacyRow');
+  if(!row){
+    row=document.createElement('label');
+    row.id='gkPrivacyRow';
+    row.style.cssText='display:flex;gap:8px;align-items:flex-start;text-align:left;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:10px 12px;margin:10px 0;cursor:pointer;font-size:12.5px;line-height:1.55;color:#ddd;max-width:100%;box-sizing:border-box;';
+    cb=document.createElement('input');
+    cb.type='checkbox'; cb.id='gkPrivacyCk';
+    cb.style.cssText='margin-top:2px;transform:scale(1.25);flex:none;';
+    var sp=document.createElement('span'); sp.textContent=TXT;
+    row.appendChild(cb); row.appendChild(sp);
+    cb.addEventListener('change',function(){ setConsent(cb.checked); applyState(); });
+    var btns=kl.querySelectorAll('button');
+    if(btns.length) kl.insertBefore(row,btns[0]); else kl.appendChild(row);
+  }else{
+    cb=document.getElementById('gkPrivacyCk');
+  }
+  if(cb) cb.checked=consented();
+  applyState();
+}
+
+function deny(el){
+  try{ if(typeof showToast==='function') showToast('請先勾選上方「授權驗證說明」同意後再繼續'); else alert('請先勾選同意授權驗證說明'); }catch(e){}
+  if(row){ row.style.transition='box-shadow .2s'; row.style.boxShadow='0 0 0 2px #ff6b6b'; setTimeout(function(){ row.style.boxShadow=''; },1200); }
+  if(el&&el.blur){ try{el.blur();}catch(e){} }
+}
+
+document.addEventListener('click',function(ev){
+  var kl=lockEl(); if(!kl||consented()) return;
+  var t=ev.target;
+  if(t&&t.closest&&t.closest('#keyLock button')){ ev.preventDefault(); ev.stopPropagation(); deny(t); }
+},true);
+
+document.addEventListener('keydown',function(ev){
+  var kl=lockEl(); if(!kl||consented()) return;
+  if(ev.key!=='Enter') return;
+  var t=ev.target;
+  if(t&&t.closest&&(t.closest('#keyLock input')||t.closest('#keyLock button'))){
+    ev.preventDefault(); ev.stopPropagation(); deny(t);
+  }
+},true);
+
+setInterval(ensureRow,500);
+})();
+</script>
+
+<script>
+/* RIA 曲線趨勢互動圖 v4：示意圖壓緊＋四圖 2×2 對齊 */
+(function(){
+ if(window.__riacInit)return; window.__riacInit=true;
+ var NS='http://www.w3.org/2000/svg';
+ var CSS='.riacRoot{font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;color:#0f172a;line-height:1.6;font-size:15px;max-width:1020px;margin:0 auto}'
+ +'.riacRoot *{box-sizing:border-box}'
+ +'.riacRoot .riacCard{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;box-shadow:0 1px 2px rgba(15,23,42,.05);margin-bottom:14px}'
+ +'.riacRoot h3{font-size:1.02rem;margin:2px 0 8px}'
+ +'.riacRoot .riacChhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+ +'.riacRoot .riacChhead h3{margin:0;white-space:nowrap}'
+ +'.riacRoot .riacBadge{color:#fff;font-size:.72rem;padding:2px 9px;border-radius:999px;font-weight:600}'
+ +'.riacRoot .riacCap{color:#64748b;font-size:.85rem;margin:6px 0 0}'
+ +'.riacRoot .riacReadout{font-size:.9rem;font-weight:700;margin-top:6px}'
+ +'.riacRoot .riacGrid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-bottom:14px}'
+ +'.riacRoot .riacGrid .riacCard{margin-bottom:0;display:flex;flex-direction:column}'
+ +'.riacRoot .riacGrid .riacReadout{margin-top:auto;padding-top:6px}'
+ +'@media(max-width:640px){.riacRoot .riacGrid{grid-template-columns:1fr}}'
+ +'.riacRoot svg{display:block;width:100%;height:auto}'
+ +'.riacRoot .riacEq{font-size:.9rem;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;padding:8px 12px;margin:8px 0 2px;text-align:center}'
+ +'.riacRoot .riacLegend{display:flex;gap:14px;flex-wrap:wrap;font-size:.85rem;color:#64748b;margin-top:8px;justify-content:center}'
+ +'.riacRoot .riacDot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px;margin-right:4px}'
+ +'.riacRoot .riacControls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
+ +'.riacRoot .riacControls label{font-weight:700;font-size:.95rem;white-space:nowrap}'
+ +'.riacRoot .riacSlider{flex:1;min-width:180px;accent-color:#4f46e5}'
+ +'.riacRoot .riacCval{font-variant-numeric:tabular-nums;font-weight:800;color:#4f46e5;min-width:64px;text-align:right;font-size:1.05rem}'
+ +'.riacRoot button{border:1px solid #cbd5e1;background:#fff;border-radius:9px;padding:6px 12px;font-size:.88rem;cursor:pointer;color:#0f172a}'
+ +'.riacRoot button:hover{background:#f8fafc}'
+ +'.riacRoot .riacPrimary{background:#4f46e5;border-color:#4f46e5;color:#fff}'
+ +'.riacRoot table{width:100%;border-collapse:collapse;font-size:.88rem}'
+ +'.riacRoot th,.riacRoot td{border:1px solid #e2e8f0;padding:7px 9px;text-align:left;vertical-align:top}'
+ +'.riacRoot th{background:#f8fafc}'
+ +'.riacRoot tr.riacHl td{background:#ecfdf5;font-weight:700}'
+ +'.riacRoot ul.riacTight{margin:8px 0 0;padding-left:20px}'
+ +'.riacRoot ul.riacTight li{margin:3px 0;font-size:.9rem}'
+ +'.riacRoot .ant{transition:opacity .35s ease}';
+ var SKELETON=`
+<div class="riacRoot" contenteditable="false">
+ <section class="riacCard">
+  <div class="riacChhead"><h3>競爭結合示意（抗體限量）</h3><span class="riacBadge" style="background:#475569">概念圖</span></div>
+  <div class="riacEq">Ab ＋ *Ag ⇌ Ab*Ag　；　Ab ＋ Ag ⇌ AbAg　（*Ag 量固定，非標幟 Ag 濃度＝C 變動，兩者競爭同一結合位）</div>
+  <svg class="riacComp" viewBox="0 0 660 74" role="img" aria-label="競爭結合示意圖"></svg>
+  <div class="riacLegend">
+   <span><i class="riacDot" style="background:#f59e0b"></i>標幟抗原 *Ag（訊號來源，固定）</span>
+   <span><i class="riacDot" style="background:#fff;border:2px solid #64748b"></i>非標幟抗原 Ag（濃度 C）</span>
+   <span><i class="riacDot" style="background:#475569;border-radius:2px"></i>限量抗體 Y</span>
+  </div>
+  <p class="riacCap riacCompNote"></p>
+  <div class="riacLegend riacCompChips"></div>
+ </section>
+ <section class="riacCard riacControls">
+  <label>非標幟抗原濃度 C</label>
+  <input type="range" class="riacSlider" min="0" max="1000" value="0">
+  <span class="riacCval"></span>
+  <button class="riacPlay riacPrimary">▶ 播放趨勢</button>
+  <button class="riacPreset" data-c="10">低 C</button>
+  <button class="riacPreset" data-c="90">中 C</button>
+  <button class="riacPreset" data-c="300">高 C</button>
+ </section>
+ <div class="riacGrid">
+  <section class="riacCard">
+   <div class="riacChhead"><h3>① 濃度 C 對 B/F</h3><span class="riacBadge" style="background:#e11d48">遞減曲線</span></div>
+   <div class="riacChartBox"></div>
+   <p class="riacCap">抗體限量：C 愈大搶走愈多結合位，標幟抗原被排擠到游離相，B/F 隨 C 下降。</p>
+   <div class="riacReadout"></div>
+  </section>
+  <section class="riacCard">
+   <div class="riacChhead"><h3>② 倒數 1/C 對 B/F</h3><span class="riacBadge" style="background:#059669">遞增直線</span></div>
+   <div class="riacChartBox"></div>
+   <p class="riacCap">同一批數據改以 1/C 為橫軸：C 小 ⇒ 1/C 大 ⇒ B/F 高（右上）；C 大 ⇒ 1/C 小 ⇒ B/F 低（左下）。趨勢翻轉為遞增，常用區間內近似直線。</p>
+   <div class="riacReadout"></div>
+  </section>
+  <section class="riacCard">
+   <div class="riacChhead"><h3>③ log C 對 logit(B/B₀)</h3><span class="riacBadge" style="background:#4f46e5">遞減直線</span></div>
+   <div class="riacChartBox"></div>
+   <p class="riacCap">Y＝B/B₀，logit(Y)＝ln[Y÷(1−Y)]；對 log C 作圖整體遞減，是 RIA 數據線性化之標準畫法。</p>
+   <div class="riacReadout"></div>
+  </section>
+  <section class="riacCard">
+   <div class="riacChhead"><h3>④ C 對結合標幟抗體（IRMA）</h3><span class="riacBadge" style="background:#d97706">遞增曲線</span></div>
+   <div class="riacChartBox"></div>
+   <p class="riacCap">IRMA 為夾心非競爭法、抗體過量：C 愈高結合愈多標幟抗體，訊號遞增（極高劑量需注意 hook 效應）。</p>
+   <div class="riacReadout"></div>
+  </section>
+ </div>
+ <section class="riacCard">
+  <h3>考點整理</h3>
+  <table>
+   <tr><th>作圖方式</th><th>橫軸 → 縱軸</th><th>趨勢</th><th>記憶點</th></tr>
+   <tr><td>RIA 標準曲線</td><td>C → B/F</td><td>遞減曲線</td><td>C↑ 搶位↑、B/F↓</td></tr>
+   <tr class="riacHl"><td>倒數作圖（本題）</td><td>1/C → B/F</td><td>遞增直線</td><td>雙倒數翻轉：遞減變遞增</td></tr>
+   <tr><td>logit-log 轉換</td><td>log C → logit(B/B₀)</td><td>遞減直線</td><td>線性化標準曲線；Y＝B/B₀</td></tr>
+   <tr><td>IRMA（夾心法）</td><td>C → 結合標幟抗體</td><td>遞增曲線</td><td>非競爭、抗體過量，訊號隨 C↑</td></tr>
+  </table>
+  <ul class="riacTight">
+   <li>1/C 作圖不是把原曲線左右翻轉，而是橫軸取倒數，單調方向跟著反轉（遞減變遞增）。</li>
+   <li>logit 轉換的 Y 取 B/B₀（相對結合率），不是 B/F；logit(Y)＝ln[Y÷(1−Y)]。</li>
+   <li>RIA 競爭法標幟的是「抗原」、IRMA 標幟的是「抗體」；兩者標準曲線趨勢相反。</li>
+   <li>IRMA 極高劑量可能出現 hook 效應（訊號不升反降），但常規標準曲線仍記遞增。</li>
+  </ul>
+ </section>
+</div>`;
+ function ensureStyle(){ if(document.getElementById('riacStyle'))return; var s=document.createElement('style'); s.id='riacStyle'; s.textContent=CSS; document.head.appendChild(s); }
+ function S(t,a,p){ var e=document.createElementNS(NS,t); for(var k in a)e.setAttribute(k,a[k]); if(p)p.appendChild(e); return e; }
+ var bf=function(C){return 45/(0.2+C);};
+ var logitf=function(C){var Y=50/(50+C);return Math.log(Y/(1-Y));};
+ var irm=function(C){return 100*C/(40+C);};
+ var DEFS=[
+  {color:'#e11d48',xdom:[0,400],ydom:[0,9],xt:[0,100,200,300,400],yt:[0,3,6,9],xl:'抗原濃度 C',yl:'B/F',
+   xtf:function(v){return String(Math.round(v))},ytf:function(v){return v.toFixed(0)},
+   curve:function(t){var C=5*Math.pow(80,t);return[C,bf(C)];},pt:function(C){return[C,bf(C)];},
+   fxlab:function(v){return 'C＝'+Math.round(v)},fylab:function(v){return v.toFixed(2)},
+   read:function(C,p){return 'C ＝ '+Math.round(C)+' ⇒ B/F ＝ '+p[1].toFixed(2)+'（遞減 ↓）'}},
+  {color:'#059669',xdom:[0,0.22],ydom:[0,9],xt:[0,0.05,0.1,0.15,0.2],yt:[0,3,6,9],xl:'1/C',yl:'B/F',
+   xtf:function(v){return v.toFixed(2)},ytf:function(v){return v.toFixed(0)},
+   curve:function(t){var C=5*Math.pow(80,t);return[1/C,bf(C)];},pt:function(C){return[1/C,bf(C)];},
+   fxlab:function(v){return '1/C＝'+v.toFixed(3)},fylab:function(v){return v.toFixed(2)},
+   read:function(C,p){return '1/C ＝ '+p[0].toFixed(3)+' ⇒ B/F ＝ '+p[1].toFixed(2)+'（遞增 ↑）'}},
+  {color:'#4f46e5',xdom:[0.5,2.9],ydom:[-2.7,2.7],xt:[1,2],yt:[-2,-1,0,1,2],xl:'log₁₀ C',yl:'logit(B/B₀)',
+   xtf:function(v){return v.toFixed(0)},ytf:function(v){return v.toFixed(0)},
+   curve:function(t){var C=5*Math.pow(100,t);return[Math.log10(C),logitf(C)];},pt:function(C){return[Math.log10(C),logitf(C)];},
+   fxlab:function(v){return 'log C＝'+v.toFixed(2)},fylab:function(v){return v.toFixed(2)},
+   read:function(C,p){return 'log C ＝ '+p[0].toFixed(2)+'，logit(B/B₀) ＝ '+p[1].toFixed(2)+'（遞減 ↓）'}},
+  {color:'#d97706',xdom:[0,400],ydom:[0,105],xt:[0,100,200,300,400],yt:[0,50,100],xl:'抗原濃度 C',yl:'結合標幟抗體（訊號）',
+   xtf:function(v){return String(Math.round(v))},ytf:function(v){return String(Math.round(v))},
+   curve:function(t){var C=400*t;return[C,irm(C)];},pt:function(C){return[C,irm(C)];},
+   fxlab:function(v){return 'C＝'+Math.round(v)},fylab:function(v){return v.toFixed(0)},
+   read:function(C,p){return 'C ＝ '+Math.round(C)+' ⇒ 訊號 ＝ '+p[1].toFixed(1)+'（遞增 ↑）'}}
+ ];
+ function pathFrom(pts){ var d='',N=pts.length,wob=1.3,f=0.6,ph=1.1;
+  for(var i=0;i<N;i++){ var a=pts[Math.max(0,i-1)],b=pts[Math.min(N-1,i+1)];
+   var dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy)||1; dx/=L;dy/=L;
+   var off=wob*Math.sin(2*Math.PI*f*(i/(N-1))+ph);
+   var x=pts[i][0]-dy*off,y=pts[i][1]+dx*off;
+   d+=(i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1); }
+  return d; }
+ function buildChart(cfg,host){
+  var W=380,H=272,mL=54,mR=14,mT=12,mB=46;
+  var X=function(v){return mL+(v-cfg.xdom[0])/(cfg.xdom[1]-cfg.xdom[0])*(W-mL-mR);};
+  var Y=function(v){return H-mB-(v-cfg.ydom[0])/(cfg.ydom[1]-cfg.ydom[0])*(H-mT-mB);};
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H},host);
+  cfg.xt.forEach(function(v){ S('line',{x1:X(v),x2:X(v),y1:mT,y2:H-mB,stroke:'#eef2f7'},svg);
+   var t=S('text',{x:X(v),y:H-mB+16,'text-anchor':'middle','font-size':10,fill:'#64748b'},svg); t.textContent=cfg.xtf(v); });
+  cfg.yt.forEach(function(v){ S('line',{x1:mL,x2:W-mR,y1:Y(v),y2:Y(v),stroke:'#eef2f7'},svg);
+   var t=S('text',{x:mL-6,y:Y(v)+3,'text-anchor':'end','font-size':10,fill:'#64748b'},svg); t.textContent=cfg.ytf(v); });
+  S('line',{x1:mL,x2:W-mR,y1:H-mB,y2:H-mB,stroke:'#94a3b8','stroke-width':1.2},svg);
+  S('line',{x1:mL,x2:mL,y1:mT,y2:H-mB,stroke:'#94a3b8','stroke-width':1.2},svg);
+  var xt=S('text',{x:(mL+W-mR)/2,y:H-5,'text-anchor':'middle','font-size':11,fill:'#334155'},svg); xt.textContent=cfg.xl;
+  var yt=S('text',{x:14,y:(mT+H-mB)/2,'text-anchor':'middle','font-size':11,fill:'#334155',transform:'rotate(-90 14 '+((mT+H-mB)/2)+')'},svg); yt.textContent=cfg.yl;
+  var N=140,pts=[];
+  for(var i=0;i<=N;i++){ var dp=cfg.curve(i/N); pts.push([X(dp[0]),Y(dp[1])]); }
+  S('path',{d:pathFrom(pts),fill:'none',stroke:cfg.color,'stroke-width':2.6,'stroke-linecap':'round'},svg);
+  var lx=S('line',{stroke:'#94a3b8','stroke-width':1,'stroke-dasharray':'4 4'},svg);
+  var ly=S('line',{stroke:'#94a3b8','stroke-width':1,'stroke-dasharray':'4 4'},svg);
+  var dot=S('circle',{r:5.5,fill:cfg.color,stroke:'#fff','stroke-width':2},svg);
+  var tx=S('text',{'text-anchor':'middle','font-size':11,'font-weight':700,fill:cfg.color},svg);
+  var ty=S('text',{'text-anchor':'end','font-size':11,'font-weight':700,fill:cfg.color},svg);
+  return {def:cfg,X:X,Y:Y,dot:dot,lx:lx,ly:ly,tx:tx,ty:ty,W:W,H:H,mL:mL,mR:mR,mT:mT,mB:mB,
+   roEl:host.parentNode.querySelector('.riacReadout')};
+ }
+ function updChart(r,C){
+  var cfg=r.def,p=cfg.pt(C);
+  var x=Math.max(r.mL+24,Math.min(r.W-r.mR-26,r.X(p[0]))),y=Math.max(r.mT+10,r.Y(p[1])-8);
+  r.dot.setAttribute('cx',r.X(p[0])); r.dot.setAttribute('cy',r.Y(p[1]));
+  r.lx.setAttribute('x1',r.X(p[0])); r.lx.setAttribute('x2',r.X(p[0])); r.lx.setAttribute('y1',r.Y(p[1])); r.lx.setAttribute('y2',r.H-r.mB);
+  r.ly.setAttribute('x1',r.mL); r.ly.setAttribute('x2',r.X(p[0])); r.ly.setAttribute('y1',r.Y(p[1])); r.ly.setAttribute('y2',r.Y(p[1]));
+  r.tx.setAttribute('x',x); r.tx.setAttribute('y',r.H-r.mB+30); r.tx.textContent=cfg.fxlab(p[0]);
+  r.ty.setAttribute('x',r.mL-6); r.ty.setAttribute('y',y); r.ty.textContent=cfg.fylab(p[1]);
+  r.roEl.textContent=cfg.read(C,p);
+ }
+ function build(box){
+  box.innerHTML=SKELETON;
+  var root=box.querySelector('.riacRoot');
+  var csvg=root.querySelector('.riacComp'),AB=[],i;
+  for(i=0;i<10;i++){
+   var cx=44+i*63.6,g=S('g',{},csvg);
+   S('path',{d:'M'+(cx-11)+' 14 L'+cx+' 36 L'+(cx+11)+' 14',fill:'none',stroke:'#475569','stroke-width':3.5,'stroke-linecap':'round','stroke-linejoin':'round'},g);
+   S('line',{x1:cx,y1:36,x2:cx,y2:64,stroke:'#475569','stroke-width':3.5,'stroke-linecap':'round'},g);
+   var gl=S('g',{'class':'ant'},g); gl.style.opacity=0;
+   S('circle',{cx:cx,cy:24,r:7.5,fill:'#f59e0b',stroke:'#b45309','stroke-width':1.5},gl);
+   [-150,-90,-30].forEach(function(a){ var r=a*Math.PI/180;
+    S('line',{x1:cx+9.5*Math.cos(r),y1:24+9.5*Math.sin(r),x2:cx+13.5*Math.cos(r),y2:24+13.5*Math.sin(r),stroke:'#f59e0b','stroke-width':2,'stroke-linecap':'round'},gl); });
+   var gu=S('g',{'class':'ant'},g); gu.style.opacity=0;
+   S('circle',{cx:cx,cy:24,r:7.5,fill:'#fff',stroke:'#64748b','stroke-width':2.5},gu);
+   AB.push({gl:gl,gu:gu});
+  }
+  var compNote=root.querySelector('.riacCompNote'),compChips=root.querySelector('.riacCompChips');
+  function compUpdate(C){
+   var L=10,Kd=20,N=10,occ=(L+C)/(Kd+L+C);
+   var nb=Math.min(N,Math.round(occ*N));
+   var nl=Math.max(0,Math.round(occ*N*(L/(L+C))));
+   var nu=nb-nl,bfr=(nl/(N-nl)).toFixed(2);
+   AB.forEach(function(a,j){ a.gu.style.opacity=j<nu?1:0; a.gl.style.opacity=(j>=nu&&j<nu+nl)?1:0; });
+   compNote.textContent='目前 C＝'+Math.round(C)+'：非標幟抗原搶走 '+nu+' 個結合位，標幟抗原只剩 '+nl+' 個結合 ⇒ 訊號與 B/F 下降。';
+   compChips.innerHTML='<span><b style="color:#d97706">●</b> 結合標幟：'+nl+'</span><span><b style="color:#475569">○</b> 結合非標幟：'+nu+'</span><span>空位：'+(N-nb)+'</span><span>示意 B/F≈'+bfr+'</span>';
+  }
+  var boxes=root.querySelectorAll('.riacChartBox'),refs=[];
+  for(i=0;i<DEFS.length;i++)refs.push(buildChart(DEFS[i],boxes[i]));
+  var cs=root.querySelector('.riacSlider'),cv=root.querySelector('.riacCval'),pb=root.querySelector('.riacPlay');
+  function setC(C,skipSlider){
+   if(!skipSlider)cs.value=Math.round(1000*Math.log(C/5)/Math.log(72));
+   cv.textContent=Math.round(C);
+   refs.forEach(function(r){updChart(r,C);});
+   compUpdate(C);
+  }
+  cs.addEventListener('input',function(){setC(5*Math.pow(72,cs.value/1000),true);});
+  root.querySelectorAll('.riacPreset').forEach(function(b){ b.addEventListener('click',function(){setC(+b.dataset.c);}); });
+  var playing=false,raf=null,t0=0;
+  function step(ts){ if(!playing)return;
+   var u=((ts-t0)/9000)%2,k=u<1?u:2-u; k=k*k*(3-2*k);
+   setC(5*Math.pow(72,k),true); raf=requestAnimationFrame(step); }
+  pb.addEventListener('click',function(){ playing=!playing;
+   if(playing){t0=performance.now();pb.textContent='⏸ 暫停';raf=requestAnimationFrame(step);}
+   else{cancelAnimationFrame(raf);pb.textContent='▶ 播放趨勢';} });
+  setC(10);
+  box.__riacLive=true;
+ }
+ function scan(){
+  ensureStyle();
+  var list=document.querySelectorAll('.riaCurveBox');
+  for(var i=0;i<list.length;i++){
+   var b=list[i];
+   if(b.__riacLive)continue;
+   try{build(b);}catch(err){ if(window.console)console.error('riaCurve build error',err); }
+  }
+ }
+ function boot(){ scan(); new MutationObserver(scan).observe(document.body,{childList:true,subtree:true}); }
+ if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot);}else{boot();}
+})();
+</script>
+
+
+
+<script>
+/* ═══ 還原原始詳解（清除本回所有筆記）v1 ═══
+   ① 詳解閱讀／已寫過試卷顯示「🧹 還原原始詳解」（趨勢／品保已有專用鈕）
+   ② 清除＝該回筆記 text 清空（⭐收藏保留）→ 重開即最新原始詳解
+   ③ 頁內確認框＋每步提示；防殘存寫回（先 null current 再排隊清除） */
+(function(){
+'use strict';
+if(window.__roundResetV1)return;
+window.__roundResetV1=1;
+function $(id){return document.getElementById(id)}
+function toast(m){try{showToast(m);}catch(e){}}
+function isTakeMode(){return !!(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take');}
+function ensureBtn(){
+  var top=$('viewTop'); if(!top)return null;
+  var b=$('btnRoundReset');
+  if(!b){
+    b=document.createElement('button');
+    b.id='btnRoundReset';
+    b.className='tool';
+    b.textContent='🧹 還原原始詳解';
+    b.title='清除這一回的全部筆記（文字／螢光／圖片／相似題新增），還原成最新原始詳解。試題庫收藏會保留。';
+    b.onclick=function(){ askReset(); };
+    var q=$('qnavToggle');
+    if(q&&q.parentNode===top)top.insertBefore(b,q); else top.appendChild(b);
+  }
+  return b;
+}
+function refreshVis(){
+  var b=ensureBtn(); if(!b)return;
+  var show=false;
+  try{
+    show=!!(current && !current.isTrend && !current.isQA
+      && !isTakeMode()
+      && typeof view!=='undefined' && view && view.style.display!=='none');
+  }catch(e){}
+  b.style.display=show?'':'none';
+}
+function askReset(){
+  if(!current){toast('請先開啟一回');return;}
+  var key=(current.origSubject||current.subject)+'/'+(current.origLabel||current.label);
+  if(!key||key==='/'){toast('請先開啟一回');return;}
+  var plan={
+    key:key,
+    isRec:!!(current.isExam&&current.origLabel),
+    subject:current.origSubject||current.subject,
+    label:current.origLabel||current.label,
+    attempt:(function(){try{return String(current.examKey||'').split('/').pop();}catch(e){return '';}})()
+  };
+  var old=$('roundResetBox'); if(old)old.remove();
+  var mv=document.createElement('div');
+  mv.id='roundResetBox';
+  mv.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:3001;display:flex;align-items:center;justify-content:center';
+  mv.innerHTML='<div style="background:#fff;color:#222;border-radius:14px;padding:20px;width:520px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.5);font-size:14px;line-height:1.9">'+
+    '<div style="font-weight:800;font-size:16px;margin-bottom:8px">🧹 還原原始詳解</div>'+
+    '<div>將清除<b>「'+plan.subject+' ／ '+plan.label+'」</b>這一回的全部筆記（文字編輯、螢光、顏色、插入圖片、新增的相似題），'+
+    '並重新載入<b>最新版的原始詳解</b>。</div>'+
+    '<ul style="margin:8px 0 0;padding-left:20px">'+
+      '<li>⭐ 試題庫收藏<b>會保留</b></li>'+
+      (plan.isRec?'<li>這份作答的分數與你的答案<b>會保留</b>，只還原詳解內容</li>':'')+
+      '<li>⚠️ 此動作<b>無法復原</b>；想保險請先按「💾 匯出備份」</li>'+
+    '</ul>'+
+    '<div style="text-align:right;margin-top:14px">'+
+      '<button id="rrCancel" style="margin-right:8px">取消</button>'+
+      '<button id="rrOk" style="background:#e11d48;border-color:#e11d48;color:#fff">確定還原</button>'+
+    '</div></div>';
+  document.body.appendChild(mv);
+  mv.addEventListener('click',function(e){ if(e.target===mv)mv.remove(); });
+  mv.querySelector('#rrCancel').onclick=function(){ mv.remove(); };
+  var ok=mv.querySelector('#rrOk');
+  ok.onclick=async function(){
+    ok.disabled=true; ok.textContent='處理中…';
+    mv.remove();
+    await doReset(plan);
+  };
+}
+async function doReset(plan){
+  try{
+    toast('🧹 正在還原…');
+    /* ① 先斷寫回：current 清空 → 殘存的排隊存檔會自己放棄；停掉所有計時器與狀態 */
+    current=null; notes={};
+    [autoTimer,noteTextTimer,examSyncTimer,examDraftTimer].forEach(function(t){ try{clearTimeout(t);}catch(e){} });
+    try{stopEditState();}catch(e){}
+    try{stopNoteMemory();}catch(e){}
+    try{clearImgUI();}catch(e){}
+    try{closeAllFloats();}catch(e){}
+    /* ② 收藏照留 */
+    var saved=[];
+    try{ saved=(typeof savedArr==='function')?savedArr():[]; }catch(e){}
+    /* ③ 清空該回筆記（走同一條鍵鎖，排在殘存寫入後面；直接打 API 繞過攔截） */
+    var clearOnce=function(){
+      return api('/api/save_notes',{key:plan.key,data:{text:'',saved:saved}});
+    };
+    var r;
+    if(typeof window.withKeyLock==='function'){ r=await window.withKeyLock(plan.key,clearOnce); }
+    else{ r=await clearOnce(); }
+    if(!r||!r.ok){ toast('❌ 清除失敗，請重試'); return; }
+    /* ④ 重開＝原始詳解（最新版）；動畫佔位碼隨原始檔重生 */
+    if(plan.isRec){
+      if(!plan.attempt){ toast('⚠️ 已清除，請從「📂 已寫過試卷」重新開啟'); goHome(); return; }
+      var rr=await openExamRecord(plan.subject,plan.label,plan.attempt);
+    }else{
+      var rd=null;
+      (DB.subjects||[]).forEach(function(s){(s.rounds||[]).forEach(function(x){
+        if(s.name===plan.subject&&x.label===plan.label)rd=x;});});
+      if(!rd){ toast('⚠️ 已清除，請回清單重新開啟這一回'); goHome(); return; }
+      await openRound(plan.subject,rd);
+      try{autoSavePaper();}catch(e){}   /* 另存試卷同步回原始版 */
+    }
+    toast('✅ 已還原原始詳解（筆記已清除）');
+  }catch(e){
+    toast('❌ 還原失敗：'+e.message);
+  }
+}
+ensureBtn(); refreshVis();
+setInterval(refreshVis,700);
 })();
 </script>
 
