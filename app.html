@@ -13880,30 +13880,353 @@ setInterval(ensureRow,500);
 })();
 </script>
 
+<script>
+/* ══════════ 題目更新 v1（取代「🧹 還原原始詳解」）══════════
+   只把「題目＋選項＋答案列」的快照換成筆記資料夾裡最新的原始詳解檔，其餘筆記全部保留。
+   ① 詳解閱讀頁：直接對畫面動手術 → 自動存檔（更新前快照，Ctrl+Z 可退回）
+   ② 已寫過試卷頁：更新筆記本身 → 重開紀錄頁（畫面本來就由筆記重建）
+   ③ 原始檔有、筆記缺少的題目自動補上；題目區含自插圖片的題目自動跳過 */
+(function(){
+'use strict';
+if(window.__qUpdateV1)return;
+window.__qUpdateV1=1;
+function $(id){return document.getElementById(id)}
+function toast(m){try{showToast(m);}catch(e){}}
+
+/* 舊「還原原始詳解」按鈕永久隱藏（舊模組的 700ms 定時器也救不回來） */
+try{
+  var st=document.createElement('style');st.id='qUpHideOldBtn';
+  st.textContent='#btnRoundReset{display:none !important}';
+  document.head.appendChild(st);
+}catch(e){}
+
+function isTakeMode(){return !!(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take');}
+function qNum(h){var m=(h.textContent||'').match(/第\s*(\d{1,3})\s*[題题]/);return m?parseInt(m[1],10):0;}
+function blockEls(h){var out=[],n=h.nextSibling;while(n&&!(n.nodeType===1&&n.tagName==='H2')){if(n.nodeType===1)out.push(n);n=n.nextSibling;}return out;}
+function hasUserImg(list){
+  return list.some(function(el){
+    return !!(el.querySelector&&el.querySelector('.imgW,img[data-userimg="1"],img.movable-img'));
+  });
+}
+/* 快照段邊界：題幹…到最後一個 .options／.answer 為止；之後（詳解區）全保留 */
+function keepIdx(els){
+  var b=-1,i;
+  for(i=els.length-1;i>=0;i--){
+    var c=els[i].classList;
+    if(c&&(c.contains('options')||c.contains('answer'))){b=i;break;}
+  }
+  if(b>=0)return b+1;
+  for(i=0;i<els.length;i++){
+    if(els[i].matches&&els[i].matches('.solution,.know,.sim'))return i;
+  }
+  return els.length;
+}
+
+/* ── 從原始檔 DOM 抽每題快照：h2內容＋(題幹…答案列) ── */
+function snapshotMap(host){
+  var map={};
+  host.querySelectorAll('h2').forEach(function(h){
+    var num=qNum(h);if(!num||map[num])return;
+    var els=blockEls(h);
+    var k=keepIdx(els);
+    var head=h.cloneNode(true);
+    head.querySelectorAll('.saveQ').forEach(function(x){x.remove();});
+    map[num]={head:head,prefix:els.slice(0,k)};
+  });
+  return map;
+}
+
+/* ── 手術：把 container 內每題的快照段換成原始檔版本 ── */
+function applyToDoc(container,origMap,stat){
+  container.querySelectorAll('h2').forEach(function(h){
+    if(h.closest&&(h.closest('.trend-scope')||h.closest('.qa-scope')))return;
+    var num=qNum(h);if(!num)return;
+    var src=origMap[num];
+    if(!src)return;                                /* 原始檔沒這題：不動 */
+    var els=blockEls(h);
+    var k=keepIdx(els);
+    var replace=els.slice(0,k);
+    if(hasUserImg(replace)){stat.skip++;return;}   /* 有你插的圖：跳過 */
+    /* 挖出要保留的 📝 筆記欄／MOD 更正標記 */
+    var keeps=[];
+    replace.forEach(function(el){
+      if(el.matches&&el.matches('.qnote,.mod'))keeps.push(el);
+    });
+    /* 題號列：保留 saveQ（含勾選狀態） */
+    var sq=h.querySelector('.saveQ');
+    if(sq&&sq.parentNode)sq.parentNode.removeChild(sq);
+    h.innerHTML=src.head.innerHTML;
+    if(sq)h.appendChild(sq);
+    /* 移除舊快照段 → 插入最新原始快照 */
+    replace.forEach(function(el){if(el.parentNode)el.parentNode.removeChild(el);});
+    var ref=h;
+    src.prefix.forEach(function(n){var cl=n.cloneNode(true);ref.parentNode.insertBefore(cl,ref.nextSibling);ref=cl;});
+    /* 補回筆記欄／MOD 標記（原始檔已有同文字的 .mod 就不重複補） */
+    keeps.forEach(function(bx){
+      if(bx.classList&&bx.classList.contains('mod')){
+        var txt=(bx.textContent||'').replace(/\s+/g,'');
+        var dup=src.prefix.some(function(el){
+          return el.matches&&el.matches('.mod')&&(el.textContent||'').replace(/\s+/g,'')===txt;
+        });
+        if(dup)return;
+      }
+      ref.parentNode.insertBefore(bx,ref.nextSibling);ref=bx;
+    });
+    stat.ok++;
+  });
+  /* 原始檔有、筆記缺少的題目 → 附加在文件尾 */
+  Object.keys(origMap).map(Number).sort(function(a,b){return a-b;}).forEach(function(num){
+    var exists=false;
+    container.querySelectorAll('h2').forEach(function(h){if(qNum(h)===num)exists=true;});
+    if(exists)return;
+    var src=origMap[num];
+    var frag=document.createDocumentFragment();
+    frag.appendChild(src.head.cloneNode(true));
+    src.prefix.forEach(function(n){frag.appendChild(n.cloneNode(true));});
+    var hasDetail=src.prefix.some(function(el){return !!(el.matches&&el.matches('.solution,.know,.sim'));});
+    if(!hasDetail){
+      var d=document.createElement('div');
+      d.className='memo qnote';d.setAttribute('contenteditable','false');
+      d.innerHTML='<b>📝 我的筆記</b><div class="qnote-body" contenteditable="true"></div>';
+      frag.appendChild(d);
+    }
+    container.appendChild(frag);
+    stat.add++;
+  });
+}
+
+function withLock(key,fn){
+  if(window.withKeyLock)return window.withKeyLock(key,fn);
+  return fn();
+}
+function paperFull(subject,label,text){
+  return '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="UTF-8"><title>'+subject+' '+label+
+    '</title><style>'+(typeof paperStyleTxt==='function'?paperStyleTxt():'')+'</style></head><body>'+text+'</body></html>';
+}
+async function updateNoteText(info,origMap,stat){
+  var key=info.subject+'/'+info.label;
+  var n=null;try{n=await api('/api/notes',{key:key});}catch(e){}
+  var text=(n&&n.data&&n.data.text)||'';
+  var saved=(n&&n.data&&n.data.saved)||[];
+  if(!text.replace(/\s+/g,''))return {empty:true};
+  var nb=new DOMParser().parseFromString(text,'text/html');
+  applyToDoc(nb.body,origMap,stat);
+  if(!(stat.ok||stat.add))return {empty:false,changed:false};
+  var newText=nb.body.innerHTML;
+  await api('/api/save_notes',{key:key,data:{text:newText,saved:saved}});
+  try{await api('/api/save_paper',{key:info.subject+' '+info.label,html:paperFull(info.subject,info.label,newText)});}catch(e){}
+  return {empty:false,changed:true};
+}
+function mkMsg(stat){
+  var s='🔄 已更新 '+stat.ok+' 題';
+  if(stat.add)s+='，補上 '+stat.add+' 題';
+  if(stat.skip)s+='；'+stat.skip+' 題含自插圖片未動';
+  return s;
+}
+
+function askUpdate(){
+  if(!current){toast('請先開啟一回');return;}
+  var info={
+    subject:current.origSubject||current.subject,
+    label:current.origLabel||current.label,
+    file:current.origFile||current.file,
+    isRec:!!(current.isExam&&current.origLabel),
+    attempt:(function(){try{return String(current.examKey||'').split('/').pop();}catch(e){return '';}})()
+  };
+  if(!info.file){toast('找不到原始詳解檔');return;}
+  var old=$('qUpdateBox');if(old)old.remove();
+  var mv=document.createElement('div');
+  mv.id='qUpdateBox';
+  mv.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:3001;display:flex;align-items:center;justify-content:center';
+  mv.innerHTML='<div style="background:#fff;color:#222;border-radius:14px;padding:20px;width:540px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.5);font-size:14px;line-height:1.9">'+
+    '<div style="font-weight:800;font-size:16px;margin-bottom:8px">🔄 題目更新</div>'+
+    '<div>將從原始詳解讀取<b>「'+info.file+'」</b>的最新內容，更新本回每一題的<b>題目本文、選項、答案列</b>（含題目圖片與動畫）。</div>'+
+    '<div style="margin-top:8px"><b>保留不動：</b>解題思路、選項分析表、相關知識、相似題型、題目下方的 📝 我的筆記、⭐ 試題庫收藏'+(info.isRec?'、作答紀錄分數與你的答案':'')+'。</div>'+
+    '<ul style="margin:8px 0 0;padding-left:20px">'+
+      '<li>缺少的題目會自動補上</li>'+
+      '<li>⚠️ 保險起見，可先按「💾 匯出備份」再執行</li>'+
+    '</ul>'+
+    '<div style="text-align:right;margin-top:14px">'+
+      '<button id="quCancel" style="margin-right:8px">取消</button>'+
+      '<button id="quOk" style="background:#4f8cff;border-color:#4f8cff;color:#fff">🔄 確定更新</button>'+
+    '</div></div>';
+  document.body.appendChild(mv);
+  mv.addEventListener('click',function(e){if(e.target===mv)mv.remove();});
+  mv.querySelector('#quCancel').onclick=function(){mv.remove();};
+  var ok=mv.querySelector('#quOk');
+  ok.onclick=async function(){
+    ok.disabled=true;ok.textContent='處理中…';mv.remove();
+    await doUpdate(info);
+  };
+}
+
+async function doUpdate(info){
+  toast('🔄 正在讀取最新原始詳解…');
+  var r=null;
+  try{r=await api('/api/round',{file:info.file});}catch(e){}
+  if(!r||!r.ok||!r.html){toast('讀取原始詳解失敗');return;}
+  var holder=document.createElement('div');
+  holder.innerHTML=r.html;
+  holder.querySelectorAll('script,style,link,meta').forEach(function(x){x.remove();});
+  var origMap=snapshotMap(holder);
+  if(!Object.keys(origMap).length){toast('原始詳解檔裡找不到任何題號');return;}
+  var stat={ok:0,skip:0,add:0};
+
+  if(!info.isRec){
+    /* ── 詳解閱讀頁：直接對畫面動手術 ── */
+    var curNum=(typeof getCurrentQuestionNum==='function')?getCurrentQuestionNum():0;
+    try{ if(typeof noteSnapNow==='function')noteSnapNow(); }catch(e){}   /* 更新前快照：Ctrl+Z 可退回 */
+    applyToDoc(docEl,origMap,stat);
+    if(!(stat.ok||stat.add)){
+      toast(stat.skip?'所有題目的題目區都含自插圖片，未更新':'題目快照已是最新（無需更新）');
+      return;
+    }
+    try{convertDocToExamStyle(docEl);}catch(e){}
+    try{enhanceSimilarLinks(docEl);}catch(e){}
+    try{cleanupEmptyTableParts(docEl);}catch(e){}
+    try{injectSaveButtons(docEl);}catch(e){}
+    try{buildQnav();}catch(e){}
+    try{lockOrigImgs(docEl);}catch(e){}
+    try{if(window.unlockZoneImages)window.unlockZoneImages(docEl);}catch(e){}
+    try{if(window.__nb&&window.__nb.migrate)window.__nb.migrate(docEl);}catch(e){}
+    try{ if(typeof noteSnapNow==='function')noteSnapNow(); }catch(e){}
+    try{
+      await withLock(info.subject+'/'+info.label,async function(){
+        await saveNotes();
+        await autoSavePaper();
+      });
+    }catch(e){}
+    try{syncLibToCheckboxes();}catch(e){}
+    if(curNum&&typeof findQHeading==='function'){
+      var h2=findQHeading(curNum);
+      if(h2){try{h2.scrollIntoView({block:'start'});}catch(e){}}
+    }
+    toast(mkMsg(stat)+'；筆記已保留並存檔');
+  }else{
+    /* ── 已寫過試卷頁：更新筆記本身，再重開紀錄頁 ── */
+    try{ if(window.syncRecordToNote)await window.syncRecordToNote(); }catch(e){}
+    var res=await withLock(info.subject+'/'+info.label,function(){
+      return updateNoteText(info,origMap,stat);
+    });
+    if(res&&res.empty){toast('此回沒有筆記快照，畫面本來就來自最新原始檔');return;}
+    if(res&&res.changed){
+      toast(mkMsg(stat)+'；重新載入紀錄頁…');
+      if(info.attempt){
+        try{ await openExamRecord(info.subject,info.label,info.attempt); }
+        catch(e){ toast('已更新筆記，請從「📂 已寫過試卷」重新開啟'); }
+      }else{
+        toast('已更新筆記，請從「📂 已寫過試卷」重新開啟');
+      }
+    }else{
+      toast('題目快照已是最新（無需更新）');
+    }
+  }
+}
+
+function ensureBtn(){
+  var top=$('viewTop');if(!top)return null;
+  var b=$('btnQUpdate');
+  if(!b){
+    b=document.createElement('button');
+    b.id='btnQUpdate';b.className='tool';
+    b.textContent='🔄 題目更新';
+    b.title='以筆記資料夾中最新的原始詳解檔，更新本回的題目／選項／答案列（含圖片、動畫）；解題思路等筆記全部保留。';
+    b.addEventListener('mousedown',function(e){e.preventDefault();});
+    b.onclick=askUpdate;
+    var q=$('qnavToggle');
+    if(q&&q.parentNode===top)top.insertBefore(b,q);else top.appendChild(b);
+  }
+  return b;
+}
+function refreshVis(){
+  var b=ensureBtn();if(!b)return;
+  var show=false;
+  try{
+    show=!!(current&&!current.isTrend&&!current.isQA&&!isTakeMode()
+      &&typeof view!=='undefined'&&view&&view.style.display!=='none');
+  }catch(e){}
+  b.style.display=show?'':'none';
+}
+ensureBtn();refreshVis();
+setInterval(refreshVis,700);
+console.log('[qUpdate] v1 ready');
+})();
+</script>
 
 
 <script>
-/* ═══ 還原原始詳解（清除本回所有筆記）v1 ═══
-   ① 詳解閱讀／已寫過試卷顯示「🧹 還原原始詳解」（趨勢／品保已有專用鈕）
-   ② 清除＝該回筆記 text 清空（⭐收藏保留）→ 重開即最新原始詳解
-   ③ 頁內確認框＋每步提示；防殘存寫回（先 null current 再排隊清除） */
+/* ═══ 立即儲存 v1：把當下畫面的筆記立刻寫進硬碟 ═══
+   ① 涵蓋：詳解閱讀／已寫過試卷（專用路徑，補 Ctrl+S 被防覆寫攔掉的洞）／
+      作答草稿／趨勢／品保／⚖️對照右欄／試題庫佇列
+   ② 先補 noteSnapNow（復原堆疊一致）再存；期間按鈕鎖定防連點 */
 (function(){
 'use strict';
-if(window.__roundResetV1)return;
-window.__roundResetV1=1;
+if(window.__saveNowV1)return;
+window.__saveNowV1=1;
 function $(id){return document.getElementById(id)}
 function toast(m){try{showToast(m);}catch(e){}}
-function isTakeMode(){return !!(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take');}
+var busy=false;
+async function doSaveNow(){
+  if(busy)return; busy=true;
+  var b=$('btnSaveNow'); if(b){b.disabled=true;b.textContent='💾 儲存中…';}
+  var done=[];
+  try{
+    var taking=false;
+    try{ taking=!!(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take'); }catch(e){}
+    /* ① ⚖️ 對照右欄有開：先套回（applyCompareEdit 內部會存檔） */
+    try{
+      var cv=$('compareView');
+      if(cv&&cv.style.display!=='none'&&typeof cmpSrc!=='undefined'&&cmpSrc){
+        applyCompareEdit(cmpSrc); done.push('對照');
+      }
+    }catch(e){}
+    /* ② 主文件：先補快照，再依頁面類型走對的存檔路徑 */
+    try{ if(typeof noteSnapNow==='function')noteSnapNow(); }catch(e){}
+    var c=null;
+    try{ c=(typeof current!=='undefined')?current:null; }catch(e){}
+    if(taking){
+      /* 作答中：草稿立刻落地（saveNotes 在此頁被攔成 draftNow，這裡明確 await） */
+      clearTimeout(examDraftTimer);
+      await api('/api/exam_save',{key:examCtx.subject+'/'+examCtx.label+'/草稿',
+        data:{time:nowStr(),draft:true,file:examCtx.file,answers:examCtx.answers}});
+      done.push('作答草稿');
+    }else if(c&&c.isExam&&c.origLabel){
+      /* 已寫過試卷：通用 saveNotes 被防覆寫擋掉，走專用同步 */
+      if(typeof window.syncRecordToNote==='function'){ await window.syncRecordToNote(); done.push('作答紀錄'); }
+    }else if(c){
+      await saveNotes();
+      if(c.isQA){ done.push('品保筆記'); }
+      else if(c.isTrend){ done.push('趨勢筆記'); }
+      else{ await autoSavePaper(); done.push('筆記＋試卷'); }
+    }
+    /* ③ 試題庫佇列有待存修改：一次寫回 */
+    try{
+      if(typeof window.__libPending==='function'&&window.__libPending()>0
+         &&typeof window.flushLibNow==='function'){
+        await window.flushLibNow(); done.push('試題庫');
+      }
+    }catch(e){}
+    if(done.length)toast('💾 已立即儲存：'+done.join('＋'));
+    else toast('💾 目前沒有需要儲存的內容');
+  }catch(e){
+    toast('❌ 儲存失敗：'+((e&&e.message)||e));
+  }finally{
+    busy=false;
+    var bb=$('btnSaveNow');
+    if(bb){bb.disabled=false;bb.textContent='💾 立即儲存';}
+  }
+}
 function ensureBtn(){
-  var top=$('viewTop'); if(!top)return null;
-  var b=$('btnRoundReset');
+  var top=$('viewTop'); if(!top)return;
+  var b=$('btnSaveNow');
   if(!b){
     b=document.createElement('button');
-    b.id='btnRoundReset';
+    b.id='btnSaveNow';
     b.className='tool';
-    b.textContent='🧹 還原原始詳解';
-    b.title='清除這一回的全部筆記（文字／螢光／圖片／相似題新增），還原成最新原始詳解。試題庫收藏會保留。';
-    b.onclick=function(){ askReset(); };
+    b.textContent='💾 立即儲存';
+    b.title='把目前的筆記立刻存檔';
+    b.addEventListener('mousedown',function(e){e.preventDefault();});
+    b.onclick=doSaveNow;
     var q=$('qnavToggle');
     if(q&&q.parentNode===top)top.insertBefore(b,q); else top.appendChild(b);
   }
@@ -13912,94 +14235,115 @@ function ensureBtn(){
 function refreshVis(){
   var b=ensureBtn(); if(!b)return;
   var show=false;
-  try{
-    show=!!(current && !current.isTrend && !current.isQA
-      && !isTakeMode()
-      && typeof view!=='undefined' && view && view.style.display!=='none');
-  }catch(e){}
+  try{ show=(typeof view!=='undefined'&&view&&view.style.display!=='none'); }catch(e){}
   b.style.display=show?'':'none';
 }
-function askReset(){
-  if(!current){toast('請先開啟一回');return;}
-  var key=(current.origSubject||current.subject)+'/'+(current.origLabel||current.label);
-  if(!key||key==='/'){toast('請先開啟一回');return;}
-  var plan={
-    key:key,
-    isRec:!!(current.isExam&&current.origLabel),
-    subject:current.origSubject||current.subject,
-    label:current.origLabel||current.label,
-    attempt:(function(){try{return String(current.examKey||'').split('/').pop();}catch(e){return '';}})()
-  };
-  var old=$('roundResetBox'); if(old)old.remove();
-  var mv=document.createElement('div');
-  mv.id='roundResetBox';
-  mv.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:3001;display:flex;align-items:center;justify-content:center';
-  mv.innerHTML='<div style="background:#fff;color:#222;border-radius:14px;padding:20px;width:520px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.5);font-size:14px;line-height:1.9">'+
-    '<div style="font-weight:800;font-size:16px;margin-bottom:8px">🧹 還原原始詳解</div>'+
-    '<div>將清除<b>「'+plan.subject+' ／ '+plan.label+'」</b>這一回的全部筆記（文字編輯、螢光、顏色、插入圖片、新增的相似題），'+
-    '並重新載入<b>最新版的原始詳解</b>。</div>'+
-    '<ul style="margin:8px 0 0;padding-left:20px">'+
-      '<li>⭐ 試題庫收藏<b>會保留</b></li>'+
-      (plan.isRec?'<li>這份作答的分數與你的答案<b>會保留</b>，只還原詳解內容</li>':'')+
-      '<li>⚠️ 此動作<b>無法復原</b>；想保險請先按「💾 匯出備份」</li>'+
-    '</ul>'+
-    '<div style="text-align:right;margin-top:14px">'+
-      '<button id="rrCancel" style="margin-right:8px">取消</button>'+
-      '<button id="rrOk" style="background:#e11d48;border-color:#e11d48;color:#fff">確定還原</button>'+
-    '</div></div>';
-  document.body.appendChild(mv);
-  mv.addEventListener('click',function(e){ if(e.target===mv)mv.remove(); });
-  mv.querySelector('#rrCancel').onclick=function(){ mv.remove(); };
-  var ok=mv.querySelector('#rrOk');
-  ok.onclick=async function(){
-    ok.disabled=true; ok.textContent='處理中…';
-    mv.remove();
-    await doReset(plan);
-  };
-}
-async function doReset(plan){
-  try{
-    toast('🧹 正在還原…');
-    /* ① 先斷寫回：current 清空 → 殘存的排隊存檔會自己放棄；停掉所有計時器與狀態 */
-    current=null; notes={};
-    [autoTimer,noteTextTimer,examSyncTimer,examDraftTimer].forEach(function(t){ try{clearTimeout(t);}catch(e){} });
-    try{stopEditState();}catch(e){}
-    try{stopNoteMemory();}catch(e){}
-    try{clearImgUI();}catch(e){}
-    try{closeAllFloats();}catch(e){}
-    /* ② 收藏照留 */
-    var saved=[];
-    try{ saved=(typeof savedArr==='function')?savedArr():[]; }catch(e){}
-    /* ③ 清空該回筆記（走同一條鍵鎖，排在殘存寫入後面；直接打 API 繞過攔截） */
-    var clearOnce=function(){
-      return api('/api/save_notes',{key:plan.key,data:{text:'',saved:saved}});
-    };
-    var r;
-    if(typeof window.withKeyLock==='function'){ r=await window.withKeyLock(plan.key,clearOnce); }
-    else{ r=await clearOnce(); }
-    if(!r||!r.ok){ toast('❌ 清除失敗，請重試'); return; }
-    /* ④ 重開＝原始詳解（最新版）；動畫佔位碼隨原始檔重生 */
-    if(plan.isRec){
-      if(!plan.attempt){ toast('⚠️ 已清除，請從「📂 已寫過試卷」重新開啟'); goHome(); return; }
-      var rr=await openExamRecord(plan.subject,plan.label,plan.attempt);
-    }else{
-      var rd=null;
-      (DB.subjects||[]).forEach(function(s){(s.rounds||[]).forEach(function(x){
-        if(s.name===plan.subject&&x.label===plan.label)rd=x;});});
-      if(!rd){ toast('⚠️ 已清除，請回清單重新開啟這一回'); goHome(); return; }
-      await openRound(plan.subject,rd);
-      try{autoSavePaper();}catch(e){}   /* 另存試卷同步回原始版 */
-    }
-    toast('✅ 已還原原始詳解（筆記已清除）');
-  }catch(e){
-    toast('❌ 還原失敗：'+e.message);
-  }
-}
 ensureBtn(); refreshVis();
-setInterval(refreshVis,700);
+setInterval(refreshVis,800);
 })();
 </script>
 
+<script>
+/* ══════════ 上下標修復 v2：h2 的 display:flex 吃掉 <sup>/<sub> ══════════
+   病根：#doc h2、.libq-body h2、對照 .cv-doc h2 設了 display:flex;gap:10px
+        （原意是讓「儲存試題」標籤排在題號旁）。flex 容器會把標題裡的
+        <sup>/<sub> 拆成獨立 flex item：上下移位失效、前後被 gap 撐開 → 空一格。
+        彈出框（.win-body h2）與原始檔沒有這條 flex 規則，所以正常。
+   修法：h2 內容（.saveQ 標籤除外）包進單一 <span class="h2wrap">，
+        sup/sub 在 span 內恢復 inline 排版；外觀不變、題號判斷不受影響。 */
+(function(){
+'use strict';
+if(window.__supSubFixV2)return;
+window.__supSubFixV2=1;
+
+/* 防禦樣式：保住上下標基本呈現（檔案自帶更具體的樣式仍會贏） */
+(function(){
+  var st=document.createElement('style');
+  st.id='supSubFixCssV2';
+  st.textContent=
+    '#doc h2 .h2wrap,.libq-body h2 .h2wrap,#compareView .cv-doc h2 .h2wrap{min-width:0}'+
+    '#doc sup,#doc sub,.libq-body sup,.libq-body sub,'+
+    '#compareView .cv-doc sup,#compareView .cv-doc sub{'+
+      'display:inline;position:static;visibility:visible;opacity:1;font-size:.75em}'+
+    '#doc sup,.libq-body sup,#compareView .cv-doc sup{vertical-align:super}'+
+    '#doc sub,.libq-body sub,#compareView .cv-doc sub{vertical-align:sub}';
+  document.head.appendChild(st);
+})();
+
+function isSaveQ(n){return !!(n&&n.nodeType===1&&n.classList&&n.classList.contains('saveQ'));}
+function wrapped(h){
+  var sp=null;
+  for(var n=h.firstChild;n;n=n.nextSibling){
+    if(isSaveQ(n))continue;
+    if(n.nodeType===3&&!n.nodeValue.trim())continue;
+    if(sp)return false;                                   /* 有第二個實體子節點 → 未包好 */
+    if(n.nodeType===1&&n.classList&&n.classList.contains('h2wrap')){sp=n;continue;}
+    return false;
+  }
+  return !!sp;
+}
+function wrapH2(scope){
+  if(!scope||!scope.querySelectorAll)return;
+  scope.querySelectorAll('h2').forEach(function(h){
+    if(h.closest&&(h.closest('.trend-scope')||h.closest('.qa-scope')))return;  /* 趨勢／品保不動 */
+    if(!h.closest||!h.closest('#doc,.libq-body,#compareView'))return;          /* 只修有 flex 的容器 */
+    if(wrapped(h))return;
+    var kids=[];
+    for(var n=h.firstChild;n;n=n.nextSibling){
+      if(isSaveQ(n))continue;
+      if(n.nodeType===3&&!n.nodeValue.trim())continue;
+      kids.push(n);
+    }
+    if(!kids.length)return;
+    var sp=document.createElement('span');
+    sp.className='h2wrap';
+    kids.forEach(function(k){sp.appendChild(k);});
+    h.insertBefore(sp,h.firstChild);
+  });
+}
+
+/* 掛進重繪總路口（詳解頁／對照左右欄／試題庫每次重繪都會呼叫） */
+var cvtPrev=convertDocToExamStyle;
+convertDocToExamStyle=function(root){
+  try{ wrapH2(root||docEl); }catch(e){}
+  var r=cvtPrev.apply(this,arguments);
+  try{ wrapH2(root||docEl); }catch(e){}
+  return r;
+};
+
+/* 保險：任何地方冒出新 h2（已寫過試卷、作答頁）都補包 */
+var t=null;
+try{
+  new MutationObserver(function(){
+    clearTimeout(t);
+    t=setTimeout(function(){
+      try{
+        wrapH2(document.getElementById('doc'));
+        document.querySelectorAll('.libq-body,#compareView .cv-doc').forEach(wrapH2);
+      }catch(e){}
+    },300);
+  }).observe(document.body,{childList:true,subtree:true});
+}catch(e){}
+setTimeout(function(){try{wrapH2(document.getElementById('doc'));}catch(e){}},400);
+
+/* 若貼完仍有問題：F12 → Console 輸入 __supDiag() ，把結果整段貼給我 */
+window.__supDiag=function(){
+  var d=document.getElementById('doc');
+  if(!d)return '#doc 不存在';
+  var s=d.querySelector('sup,sub');
+  if(!s)return '此頁 #doc 內找不到 sup/sub';
+  var h=s.closest('h2'),cs=getComputedStyle(s);
+  var out={標籤:s.tagName,內容:s.textContent,在標題內行:!!h,
+    h2_display:h?getComputedStyle(h).display:'',
+    已包裝:h?wrapped(h):'',
+    display:cs.display,visibility:cs.visibility,font_size:cs.fontSize,
+    position:cs.position,vertical_align:cs.verticalAlign};
+  console.log('[supDiag]',out);
+  return out;
+};
+console.log('[supSubFix] v2 ready');
+})();
+</script>
 
 </body>
 </html>
