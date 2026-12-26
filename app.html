@@ -14966,7 +14966,72 @@ window.__simqScan=scanAll;
 console.log('[simq] v2 ready（相似題欄在筆記欄下方）');
 })();
 </script>
+<script>
+/* ══════════ 作答中題號按鈕：已作答＝綠色 v1 ══════════
+   ① 寫考題時（examCtx.mode==='take'），勾了答案的題目 → 題號按鈕變綠
+   ② 載入草稿時，已作答的題目開頁就是綠的
+   ③ 換答案綠色不變（選擇題一旦作答即計）；面板標題顯示「已答 X/Y」
+   ④ 全螢幕模式的題號面板（同一個 grid）同步生效 */
+(function(){
+'use strict';
+if(window.__qnavAnsV1)return;
+window.__qnavAnsV1=1;
+var st=document.createElement('style');st.id='qnavAnsCss';
+st.textContent='#qnavGrid button.answered{background:#0e9f6e !important;border-color:#0e9f6e !important;color:#fff !important}';
+document.head.appendChild(st);
 
+function answeredNums(){
+  var s={};
+  try{
+    var d=document.getElementById('doc');
+    if(!d)return s;
+    d.querySelectorAll('input[type=radio][data-q]:checked').forEach(function(r){
+      var n=parseInt(r.getAttribute('data-q'),10);
+      if(n)s[n]=1;
+    });
+  }catch(e){}
+  return s;
+}
+function refresh(){
+  var grid=document.getElementById('qnavGrid');
+  if(!grid)return;
+  var ans=answeredNums();
+  var take=!!(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take');
+  var total=0,done=0;
+  grid.querySelectorAll('button').forEach(function(b){
+    var n=parseInt(b.textContent,10);
+    if(!n)return;
+    total++;
+    if(take&&ans[n]){b.classList.add('answered');done++;}
+    else b.classList.remove('answered');
+  });
+  /* 面板標題顯示進度（僅作答中） */
+  var tt=grid.parentNode?grid.parentNode.querySelector('.qnav-title'):null;
+  if(tt)tt.textContent=take?('快速跳題（已答 '+done+'/'+total+'）'):'快速跳題';
+}
+/* buildQnav 之後自動套（含開頁載入草稿的已答題） */
+var bqPrev=buildQnav;
+buildQnav=function(){
+  var r=bqPrev.apply(this,arguments);
+  try{refresh();}catch(e){}
+  return r;
+};
+/* 勾選答案即時變綠 */
+document.addEventListener('change',function(e){
+  try{
+    var r=e.target&&e.target.closest?e.target.closest('input[type=radio][data-q]'):null;
+    if(r)refresh();
+  }catch(err){}
+},true);
+/* 保險輪詢：涵蓋草稿載入、全螢幕切換等路徑 */
+setInterval(function(){
+  try{
+    if(typeof examCtx!=='undefined'&&examCtx&&examCtx.mode==='take')refresh();
+  }catch(e){}
+},1000);
+console.log('[qnavAns] v1 ready');
+})();
+</script>
 
 
 </body>
