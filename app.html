@@ -14529,7 +14529,227 @@ setTimeout(function(){ensureBtn();setPct(pct,false);},600);
 console.log('[hlOpacity v2] 只影響新螢光，目前 '+pct+'%');
 })();
 </script>
+<script>
+/* ══════════ 跨科相似題 v2（整合版）══════════
+   ① ➕新增相似考題彈窗加「科目」下拉：本科目（預設）／基醫／醫物／器材／放診／放治／核醫
+   ② 選了科目 → 連結紫色＋【科別】徽章，點擊開啟「該科」的那一題（可跨科、可筆記）
+   ③ 不選＝本科，行為與原本完全相同；既有連結一律不動
+   ④ 內建下拉修復：全域 color-scheme:dark 會把原生下拉畫成深底深字（看不見字），
+      本補丁已強制淺色方案＋白底黑字，不需另外貼 CSS */
+(function(){
+'use strict';
+if(window.__xsubSimV2)return;
+window.__xsubSimV2=1;
 
+/* ── ④ 下拉修復樣式（隨補丁注入；已開著的彈窗也立即生效） ── */
+(function(){
+  if(document.getElementById('xsubSimCss'))return;
+  var st=document.createElement('style');
+  st.id='xsubSimCss';
+  st.textContent=
+    '#simAddModal select{color:#111 !important;background:#fff !important;color-scheme:light;'+
+      'appearance:auto;-webkit-appearance:menulist}'+
+    '#simAddModal select option,#simAddModal select optgroup{color:#111 !important;background:#fff !important}'+
+    /* 跨科徽章與連結樣式 */
+    'a.sim-link[data-simsub]{color:#7c3aed !important}'+
+    'a.sim-link[data-simsub] .xs-badge{font-size:12px;background:#7c3aed;color:#fff;'+
+      'border-radius:4px;padding:0 4px;margin-right:2px}';
+  document.head.appendChild(st);
+})();
+
+var XSUB={'基礎醫學':'基醫','醫物輻安':'醫物','放射器材':'器材','放射診斷':'放診','放射治療':'放治','核子醫學':'核醫'};
+function shortOf(n){return XSUB[n]||n;}
+function subjNames(){
+  var names=[];
+  try{(DB.subjects||[]).forEach(function(s){
+    if(s&&s.name&&!/趨勢|品保/.test(s.name)&&names.indexOf(s.name)<0)names.push(s.name);
+  });}catch(e){}
+  if(!names.length)Object.keys(XSUB).forEach(function(k){names.push(k);});
+  return names;
+}
+
+/* ── 跨科連結上標記 ── */
+function stampXSub(a,subject){
+  a.setAttribute('data-simsub',subject);
+  a.style.color='#7c3aed';
+  a.title='跨科連結 → '+subject+'｜點擊開啟該科此題';
+  if(!a.querySelector('.xs-badge')){
+    var b=document.createElement('span');
+    b.className='xs-badge';
+    b.textContent='【'+shortOf(subject)+'】';
+    a.insertBefore(b,a.firstChild);
+  }
+}
+
+/* ── 跨科開啟（不依賴目前頁面科目） ── */
+async function openCompareSub(info,subject){
+  var cands=findCands(info);
+  if(!cands.length){showToast('尚未製作該題詳解');return;}
+  var target=null;
+  for(var i=0;i<cands.length;i++){if(cands[i].subject===subject){target=cands[i];break;}}
+  if(!target){showToast('「'+shortOf(subject)+'」尚未製作 '+info.year+'-'+info.term+' 第'+info.num+'題');return;}
+  var subj=target.subject;
+  var realLabel=target.label||labelForFile(target.file)||(info.year+'-'+info.term);
+  var winKey=subj+'/'+realLabel+'/'+info.num;
+  var existed=document.querySelector('.win[data-wkey="'+winKey+'"]');
+  if(existed){
+    document.body.appendChild(existed);
+    existed.style.zIndex='999';
+    showToast('🔍 已開啟：'+subj+' '+realLabel+' 第'+info.num+'題');
+    return;
+  }
+  var r=null;
+  try{r=await api('/api/question',{file:target.file,num:info.num});}catch(e){}
+  if(!r||!r.ok){showToast('「'+shortOf(subj)+'」尚未製作該題詳解');return;}
+  var noteText='';
+  var keys=[subj+'/'+realLabel,subj+'/'+info.year+'-'+info.term];
+  for(var k=0;k<keys.length;k++){
+    var t='';
+    try{var n=await api('/api/notes',{key:keys[k]});t=(n&&n.data&&n.data.text)||'';}catch(e){}
+    if(t&&t.trim()){noteText=t;break;}
+  }
+  var content=(noteText?extractQFromText(noteText,info.num):'')||r.html;
+  var src={type:'q',subject:subj,label:realLabel,file:target.file,num:info.num};
+  makeWin(subj+' '+realLabel+' 第'+info.num+'題',r.html,content,src);
+  var wEl=document.querySelector('.win[data-wkey="'+winKey+'"]');
+  if(!wEl)return;
+  var body=wEl.querySelector('.win-body');
+  var head=wEl.querySelector('.win-head span');
+  if(head)head.textContent='🔍 '+subj+' '+realLabel+' 第'+info.num+'題（跨科・可筆記）';
+  wEl.__showNotes=true;
+  var cmpBtn=wEl.querySelector('[id^="cmp"]');
+  if(cmpBtn){
+    cmpBtn.style.display='';
+    cmpBtn.textContent='⚖️ 對照';
+    cmpBtn.onclick=function(e){
+      e.preventDefault();e.stopPropagation();
+      showComparePair('【'+subj+' '+realLabel+' 第'+info.num+'題】對照',r.html,body.innerHTML,src);
+    };
+  }
+  wEl.__reloadNotes=async function(){
+    if(wEl._tb)return;
+    if(document.activeElement&&wEl.contains(document.activeElement))return;
+    var txt='';
+    try{var nn=await api('/api/notes',{key:subj+'/'+realLabel});txt=(nn&&nn.data&&nn.data.text)||'';}catch(e){}
+    var frag=txt?extractQFromText(txt,info.num):'';
+    if(!frag)frag=r.html;
+    body.innerHTML=frag;
+    try{convertDocToExamStyle(body);}catch(e){}
+    try{enhanceSimilarLinks(body);}catch(e){}
+    try{imgRenderAll(body);}catch(e){}
+  };
+  try{imgRenderAll(body);}catch(e){}
+  showToast('🔍 跨科相似題：'+shortOf(subj)+' '+realLabel+' 第'+info.num+'題（可直接做筆記）');
+}
+window.__openCompareSub=openCompareSub;
+
+/* ── 點擊攔截：window capture 比原本 document 的同科 handler 早一步 ── */
+window.addEventListener('click',function(e){
+  var a=e.target&&e.target.closest?e.target.closest('a.sim-link[data-simsub]'):null;
+  if(!a)return;
+  var ds=String(a.getAttribute('data-sim')||'');
+  var m=ds.match(/^(\d{3})\s*[-－]?\s*(\d{1,2})\s*[:：]\s*(\d{1,3})$/);
+  var info=null;
+  if(m)info={year:m[1],term:parseInt(m[2],10),num:parseInt(m[3],10)};
+  if(!info&&typeof parseSimilar==='function')info=parseSimilar(a.textContent||'');
+  if(!info)return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  openCompareSub(info,a.getAttribute('data-simsub'));
+},true);
+
+/* ── ➕ 新增相似考題彈窗：加科目下拉（含淺色修復） ── */
+openSimAddModal=function(box){
+  simModalTarget=box;
+  var oldMv=document.getElementById('simAddModal');
+  if(oldMv)oldMv.remove();
+  var mv=document.createElement('div');
+  mv.id='simAddModal';
+  mv.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000;display:flex;align-items:center;justify-content:center';
+  var opts='<option value="">本科目（預設）</option>';
+  subjNames().forEach(function(nm){
+    opts+='<option value="'+nm+'">'+shortOf(nm)+'（'+nm+'）</option>';
+  });
+  var selStyle='width:160px;font-size:14px;padding:6px;border:1px solid #bbb;border-radius:6px;'+
+    'background:#fff;color:#111;color-scheme:light';
+  mv.innerHTML='<div style="background:#fff;color:#222;border-radius:12px;padding:18px;width:660px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.45)">'+
+    '<div style="font-weight:700;margin-bottom:8px">➕ 新增相似考題</div>'+
+    '<div style="font-size:12px;color:#666;margin-bottom:12px">填入數字即可，會自動生成可點連結；格式會跟隨旁邊既有條目（113年 第2次 或 112-1）。<b>選科目可跨科</b>：連結會開啟該科的那一題（紫色＋科別徽章）；不選＝本科。</div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:flex-end">'+
+      '<div><div style="font-size:12px;color:#555;margin-bottom:3px">年份（3位數）</div><input id="simY" type="number" min="100" max="999" placeholder="113" style="width:90px;font-size:14px;padding:6px;border:1px solid #bbb;border-radius:6px"></div>'+
+      '<div><div style="font-size:12px;color:#555;margin-bottom:3px">第幾次</div><input id="simT" type="number" min="1" max="12" placeholder="2" style="width:90px;font-size:14px;padding:6px;border:1px solid #bbb;border-radius:6px"></div>'+
+      '<div><div style="font-size:12px;color:#555;margin-bottom:3px">第幾題</div><input id="simN" type="number" min="1" max="999" placeholder="44" style="width:90px;font-size:14px;padding:6px;border:1px solid #bbb;border-radius:6px"></div>'+
+      '<div><div style="font-size:12px;color:#555;margin-bottom:3px">科目（跨科用）</div><select id="simSub" style="'+selStyle+'">'+opts+'</select></div>'+
+    '</div>'+
+    '<div style="font-size:12px;color:#555;margin-bottom:3px">自由備註（可留空）</div>'+
+    '<input id="simNote" type="text" placeholder="例如：B 姿勢改變→交感活性增加" style="width:100%;font-size:14px;padding:6px;border:1px solid #bbb;border-radius:6px;margin-bottom:10px">'+
+    '<div style="text-align:right"><button id="simAddCancel" style="margin-right:8px">取消</button><button id="simAddOk" style="background:#4f8cff;border-color:#4f8cff;color:#fff">確定新增</button></div></div>';
+  document.body.appendChild(mv);
+  mv.addEventListener('click',function(e){if(e.target===mv)mv.remove();});
+  mv.querySelector('#simAddCancel').onclick=function(){try{mv.remove();}catch(e){}};
+  mv.querySelector('#simAddOk').onclick=function(){
+    try{
+      var subVal=(mv.querySelector('#simSub')||{}).value||'';
+      var y=mv.querySelector('#simY').value.trim();
+      var t=mv.querySelector('#simT').value.trim();
+      var n=mv.querySelector('#simN').value.trim();
+      var note=mv.querySelector('#simNote').value.trim();
+      if(!/^\d{3}$/.test(y)){showToast('年份請輸入3位數字，例如 113');return;}
+      if(!t||parseInt(t)<1){showToast('請輸入第幾次，例如 2');return;}
+      if(!n||parseInt(n)<1){showToast('請輸入第幾題，例如 44');return;}
+      if(simModalTarget){
+        var fmt=detectSimFormat(simModalTarget);
+        var line=document.createElement('div');
+        line.style.cssText='margin:4px 0;line-height:1.7';
+        line.style.setProperty('font-size','16px','important');
+        line.textContent=buildSimText(fmt,y,t,n,note);
+        simModalTarget.appendChild(line);
+        delete simModalTarget.dataset.linked;
+        linkifySimBox(simModalTarget);
+        simModalTarget.dataset.linked='1';
+        var extra='';
+        if(subVal){
+          var alink=line.querySelector('a.sim-link');
+          if(alink){
+            stampXSub(alink,subVal);
+            var preCands=findCands({year:y,term:parseInt(t,10)||1,num:parseInt(n,10)||0});
+            var has=false;
+            preCands.forEach(function(c){if(c.subject===subVal)has=true;});
+            if(!has)extra='（注意：「'+shortOf(subVal)+'」目前沒有這一題的詳解）';
+          }
+        }
+        injectSimAddButtons(simModalTarget);
+        var card=simModalTarget.closest('.libq');
+        var winEl=simModalTarget.closest('.win');
+        var cmpEl=simModalTarget.closest('#compareView');
+        if(card){
+          markDirty(card);
+        }else if(winEl&&typeof winEl.__sync==='function'){
+          winEl.__sync();
+        }else if(cmpEl){
+          try{applyCompareEdit(cmpSrc);}catch(e){}
+        }else{
+          try{noteSnapNow();}catch(e){}
+          scheduleAutoSave();
+        }
+        showToast('✅ 已新增相似考題'+(subVal?(' → '+shortOf(subVal)+'（跨科）'):'（自動儲存）')+(extra||''));
+      }
+    }catch(err){
+      showToast('新增失敗：'+err.message);
+    }finally{
+      mv.remove();
+    }
+  };
+  setTimeout(function(){
+    var el=document.getElementById('simY');
+    if(el)el.focus();
+  },50);
+};
+window.openSimAddModal=openSimAddModal;
+
+console.log('[xsubSim] v2 整合版 ready');
+})();
+</script>
 
 </body>
 </html>

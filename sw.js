@@ -1,4 +1,4 @@
-var CACHE='shenqi-v69';
+var CACHE='shenqi-v70';
 self.addEventListener('install',function(e){self.skipWaiting()});
 self.addEventListener('activate',function(e){
   e.waitUntil(caches.keys().then(function(ks){
