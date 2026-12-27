@@ -15032,7 +15032,225 @@ setInterval(function(){
 console.log('[qnavAns] v1 ready');
 })();
 </script>
+<script>
+/* ══════════ 作答計時器 V4（補丁版・一次替換）══════════
+   V3→V4 修正：分數列「答對 X / Y 題」的「題」被擠到用時後面。
+   原因：buildExamRecordHTML 的分數列裡「 題 ｜ 作答時間：」是同一個文字節點，
+        V3 在「節點之前」整段插入 → 題字跑到用時後面。
+   V4 做法：把該文字節點從「｜」處切成兩半，中間插入「｜ ⏱ 用時…｜」，
+        「 題 」留在前面、「 作答時間：」接在後面 → 順序正確。
+   其餘行為同 V3：紅色計時鈕、進卷即計時、暫停/續、草稿續時、送出停錶記錄。
+   部署：刪除舊 v1/v2/v3 整段 script，只保留本段 */
+(function(){
+'use strict';
+if(window.__examTimerV4)return;
+window.__examTimerV4=1;
+if(window.__examTimerV1||window.__examTimerV2||window.__examTimerV3){
+  console.warn('[examTimer] 偵測到舊版 v1/v2/v3 仍在，請整段刪除舊 script 後重開');
+}
+function $(id){return document.getElementById(id)}
 
+/* ── 樣式：紅色計時鈕 ── */
+(function(){
+  var o=document.getElementById('examTimerCss');if(o)o.remove();
+  var st=document.createElement('style');st.id='examTimerCss';
+  st.textContent=
+    '#btnExamTimer{background:#e11d48 !important;border-color:#c11d3f !important;color:#fff !important;font-variant-numeric:tabular-nums}'+
+    '#btnExamTimer.paused{background:#b45309 !important;border-color:#92400e !important;color:#fff !important}';
+  document.head.appendChild(st);
+})();
+
+/* ── 計時核心 ── */
+var T={elapsed:0,running:false,manual:false,final:false,_t:null,_last:0};
+function fmtUsed(sec){sec=Math.max(0,Math.round(sec));return Math.floor(sec/60)+' 分 '+(sec%60)+' 秒';}
+function paint(){
+  var b=$('btnExamTimer');
+  if(!b)return;
+  var sec=Math.round(T.elapsed),m=Math.floor(sec/60),s=sec%60;
+  b.textContent=(T.manual&&!T.running?'⏸ ':'⏱ ')+((m<10?'0':'')+m)+':'+((s<10?'0':'')+s);
+  b.classList.toggle('paused',!T.running&&T.manual);
+  b.title=T.manual&&!T.running?'作答計時（已暫停）：點一下繼續':'作答計時：點一下暫停';
+}
+function tick(){
+  if(!T.running)return;
+  var now=Date.now();
+  T.elapsed+=(now-T._last)/1000;
+  T._last=now;
+  paint();
+}
+function start(){
+  if(T.running)return;
+  T.running=true;T._last=Date.now();
+  if(!T._t)T._t=setInterval(tick,500);
+  paint();
+}
+function stopTimer(){
+  if(T.running)tick();
+  T.running=false;
+  if(T._t){clearInterval(T._t);T._t=null;}
+  paint();
+}
+function pause(save){
+  stopTimer();
+  if(save!==false&&examCtx&&examCtx.mode==='take'){
+    try{
+      api('/api/exam_save',{key:examCtx.subject+'/'+examCtx.label+'/草稿',
+        data:{time:nowStr(),draft:true,file:examCtx.file,answers:examCtx.answers,
+              timer:{elapsed:Math.round(T.elapsed)}}});
+    }catch(e){}
+  }
+}
+function isTakeOn(){
+  var sb=$('btnSubmitExam'),vw=$('view');
+  return !!(examCtx&&examCtx.mode==='take'&&sb&&sb.style.display!=='none'&&vw&&vw.style.display!=='none');
+}
+
+/* ── 按鈕：插在「🔢 題號」左邊 ── */
+function ensureBtn(){
+  var top=$('viewTop');
+  if(!top||$('btnExamTimer'))return;
+  var b=document.createElement('button');
+  b.id='btnExamTimer';b.className='tool';
+  b.style.display='none';
+  b.textContent='⏱ 00:00';
+  b.addEventListener('mousedown',function(e){e.preventDefault();});
+  b.onclick=function(){
+    if(!examCtx||examCtx.mode!=='take'){showToast('計時只在寫考題時使用');return;}
+    if(T.running){T.manual=true;pause();}
+    else{T.manual=false;T.final=false;start();}
+  };
+  var q=$('qnavToggle');
+  if(q&&q.parentNode===top)top.insertBefore(b,q);else top.appendChild(b);
+}
+ensureBtn();
+setInterval(ensureBtn,1500);
+
+/* ── 掛 startExam：進入即啟動＋草稿續時 ── */
+var sePrev=startExam;
+startExam=async function(subject,rd){
+  T.elapsed=0;T.manual=false;T.final=false;T.running=false;paint();
+  var r=await sePrev.apply(this,arguments);
+  try{
+    if(examCtx&&examCtx.mode==='take'){
+      var d=null;
+      try{d=await api('/api/exam_load',{key:examCtx.subject+'/'+examCtx.label+'/草稿'});}catch(e){}
+      if(d&&d.ok&&d.data&&d.data.draft&&d.data.timer&&d.data.timer.elapsed>0){
+        T.elapsed=d.data.timer.elapsed;
+        showToast('⏱ 已續接上次計時：'+fmtUsed(T.elapsed));
+      }
+      start();
+    }
+  }catch(e){}
+  return r;
+};
+
+/* ── 掛 setExamTakeUI：顯示／啟停 ── */
+var stPrev=setExamTakeUI;
+setExamTakeUI=function(on){
+  var r=stPrev.apply(this,arguments);
+  try{
+    var b=$('btnExamTimer');
+    if(b)b.style.display=on?'':'none';
+    if(on){T.manual=false;start();}
+    else stopTimer();
+  }catch(e){}
+  return r;
+};
+
+/* ── 核心：api 層辨識「送出批改的存檔」→ 寫入用時＋停錶 ── */
+var apiPrev=api;
+api=function(path,body){
+  try{
+    if(path==='/api/exam_save'&&body&&body.data&&typeof body.data==='object'
+       &&examCtx&&examCtx.mode==='take'){
+      var d=body.data;
+      if(d.draft===false&&(d.html||d.score!==undefined)){
+        if(T.running)tick();
+        if(d.used==null)d.used=Math.max(0,Math.round(T.elapsed));
+        T.final=true;T.manual=true;
+        stopTimer();
+      }else if(d.draft===true&&!T.final){
+        d.timer={elapsed:Math.round(T.elapsed)};
+      }
+    }
+  }catch(e){}
+  return apiPrev.apply(this,arguments);
+};
+
+/* ── 分數列顯示「⏱ 用時」：插在「答對 X / Y 題」之後（V4：切文字節點）── */
+function insertUsedBar(rec){
+  var bar=document.querySelector('#doc .exam-record-score');
+  if(!bar||bar.querySelector('.ert-used'))return;
+  var sp=document.createElement('span');
+  sp.className='ert-used';
+  /* 分隔線由 span 自己帶（前後各一條），插入處原文字節點會被切開 */
+  sp.innerHTML='｜ ⏱ 用時：<span style="color:#cc0000">'+fmtUsed(rec.used)+'</span> ｜ ';
+  var nodes=bar.childNodes,tn=null,idx=-1;
+  for(var i=0;i<nodes.length;i++){
+    var n=nodes[i];
+    if(n.nodeType===3&&/答對/.test(n.nodeValue||'')){
+      /* 「答對」之後，找第一個含「｜」的文字節點（＝「 題 ｜ 作答時間：…」）*/
+      for(var k=i+1;k<nodes.length;k++){
+        var w=nodes[k];
+        if(w.nodeType===3){
+          var j=(w.nodeValue||'').indexOf('｜');
+          if(j>=0){tn=w;idx=j;break;}
+        }
+      }
+      break;
+    }
+  }
+  if(tn){
+    /* 切開：「 題 」＋[用時 span]＋「 作答時間：…」（｜ 由 span 提供）*/
+    var v=tn.nodeValue;
+    var before=document.createTextNode(v.slice(0,idx));      /* " 題 " */
+    var after=document.createTextNode(v.slice(idx+1));       /* " 作答時間：…" */
+    bar.insertBefore(before,tn);
+    bar.insertBefore(sp,tn);
+    bar.insertBefore(after,tn);
+    tn.remove();
+  }else{
+    /* 找不到錨點（無作答時間也無讚美的極簡版式）→ 退回列尾 */
+    bar.appendChild(sp);
+  }
+}
+var oerPrev=openExamRecord;
+openExamRecord=async function(subject,label,attempt){
+  var r=await oerPrev.apply(this,arguments);
+  try{
+    var key=subject+'/'+label+'/'+attempt;
+    var rec=null;
+    try{var rr=await api('/api/exam_load',{key:key});rec=(rr&&rr.ok)?(rr.data||null):null;}catch(e){}
+    if(rec&&rec.used!=null)insertUsedBar(rec);
+  }catch(e){}
+  return r;
+};
+
+/* ── 自動暫停／續時 ── */
+document.addEventListener('visibilitychange',function(){
+  try{
+    if(document.visibilityState==='hidden'){
+      if(examCtx&&examCtx.mode==='take'&&T.running)pause();
+    }else if(isTakeOn()&&!T.manual&&!T.final)start();
+  }catch(e){}
+});
+window.addEventListener('pagehide',function(){
+  try{ if(examCtx&&examCtx.mode==='take'&&T.running)pause(); }catch(e){}
+});
+document.addEventListener('click',function(e){
+  try{
+    if(!examCtx||examCtx.mode!=='take'||!T.running)return;
+    var t=e.target;
+    if(!t||!t.closest)return;
+    if(t.closest('#btnHome,#btnLib,#btnExam,#btnTrend,#btnBackRounds,.scard,.rbtn,#btnBackCards'))pause();
+  }catch(err){}
+},true);
+setInterval(function(){ try{ if(isTakeOn()&&!T.manual&&!T.final&&!T.running)start(); }catch(e){} },2000);
+
+paint();
+console.log('[examTimer] V4 ready');
+})();
+</script>
 
 </body>
 </html>
