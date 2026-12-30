@@ -15252,5 +15252,413 @@ console.log('[examTimer] V4 ready');
 })();
 </script>
 
+<script>
+/* ══════════ 試題庫自建資料夾分類 v3 ══════════
+   v2→v3 變更：
+   ① 資料夾卡顯示「? 個資料夾・共 ? 題」：
+      資料夾數＝該資料夾的下一層資料夾數；題數＝該資料夾內部全部（含所有子層）題目總數
+   ② 移除「本層題目（N）」標題：進資料夾後資料夾卡與題目卡直接並列
+   ③ 進入資料夾後麵包屑左邊多「← 回上層」，點了跳回上一層資料夾
+   其餘同 v2：📁 分類按鈕、多層樹、與年份分類並存、筆記全同步、修好的 box 閉包
+   部署：刪除舊 v1/v2 整段 script，只保留本段 */
+(function(){
+'use strict';
+if(window.__libFolderV3)return;
+window.__libFolderV3=1;
+if(window.__libFolderV1||window.__libFolderV2){
+  console.warn('[libFolder] 偵測到舊版 v1/v2 仍在，請整段刪除舊 script 後重開');
+}
+function $(id){return document.getElementById(id)}
+var KEY='試題庫資料夾/樹';
+var tree=null;
+
+/* ── 讀寫 ── */
+async function loadTree(){
+  if(tree)return tree;
+  try{
+    var r=await api('/api/notes',{key:KEY});
+    var t=(r&&r.data&&r.data.text)||'';
+    if(t&&t.trim()){tree=JSON.parse(t);}
+  }catch(e){}
+  if(!tree)tree={folders:{},items:[]};
+  return tree;
+}
+async function saveTree(){
+  try{ await api('/api/save_notes',{key:KEY,data:{text:JSON.stringify(tree),saved:[]}}); }catch(e){}
+}
+function uid(){return 'F'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+function childrenOf(pid){
+  var out=[];
+  for(var id in tree.folders){ if(tree.folders[id].parent===pid)out.push({id:id,f:tree.folders[id]}); }
+  out.sort(function(a,b){return (a.f.order||0)-(b.f.order||0);});
+  return out;
+}
+function itemsIn(fid){return tree.items.filter(function(it){return it.folder===fid;});}
+/* 該資料夾內部全部題數（含所有子層） */
+function totalItems(fid){
+  var n=itemsIn(fid).length;
+  childrenOf(fid).forEach(function(c){n+=totalItems(c.id);});
+  return n;
+}
+function pathOf(fid){
+  var parts=[],f=tree.folders[fid];
+  while(f){parts.unshift(f.name);f=tree.folders[f.parent];}
+  return parts;
+}
+function findItem(subject,label,num){
+  return tree.items.filter(function(it){
+    return it.subject===subject&&it.label===label&&parseInt(it.num,10)===parseInt(num,10);
+  });
+}
+function shortSub(n){
+  var m={'基礎醫學':'基醫','醫物輻安':'醫物','放射器材':'器材','放射診斷':'放診','放射治療':'放治','核子醫學':'核醫'};
+  return m[n]||n;
+}
+
+/* ── 樹挑選／管理彈窗 ── */
+function folderPicker(mode,curSel,onPick){
+  var old=$('libFolderPick');if(old)old.remove();
+  var mv=document.createElement('div');
+  mv.id='libFolderPick';
+  mv.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:3002;display:flex;align-items:center;justify-content:center';
+  mv.innerHTML='<div style="background:#fff;color:#222;border-radius:14px;padding:18px;width:560px;max-width:94vw;max-height:86vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.5)">'+
+    '<div style="display:flex;align-items:center;margin-bottom:8px"><b style="font-size:16px">🗂 '+(mode==='pick'?'選擇資料夾（加入此題）':'管理資料夾')+'</b>'+
+    '<button id="lfClose" class="close-x" style="margin-left:auto;padding:4px 12px">✕ 關閉</button></div>'+
+    '<div id="lfTree" style="flex:1;overflow-y:auto;border:1px solid #ddd;border-radius:8px;padding:8px;min-height:200px"></div>'+
+    '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">'+
+      '<input id="lfName" type="text" placeholder="新資料夾名稱（建在選取的資料夾底下）" style="flex:1;min-width:200px;font-size:14px;padding:7px;border:1px solid #bbb;border-radius:6px">'+
+      '<button id="lfAdd" style="background:#0e9f6e;border-color:#0e9f6e;color:#fff">📁 建立資料夾</button>'+
+    '</div>'+
+    (mode==='pick'?'<div style="text-align:right;margin-top:10px"><button id="lfOk" style="background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:700">📥 把此題加入選取的資料夾</button></div>':'')+
+    '<div style="font-size:12px;color:#888;margin-top:6px">提示：點資料夾名＝選取／進入；可多層建立；一題可放多個資料夾。</div></div>';
+  document.body.appendChild(mv);
+  var sel=curSel||'';
+  mv.querySelector('#lfClose').onclick=function(){mv.remove();};
+  mv.addEventListener('click',function(e){if(e.target===mv)mv.remove();});
+  function paintTree(){
+    var box=mv.querySelector('#lfTree');
+    box.innerHTML='';
+    function row(fid,depth){
+      var f=tree.folders[fid];
+      if(!f)return;
+      var d=document.createElement('div');
+      d.style.cssText='display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;margin:1px 0;'+
+        (sel===fid?'background:#e8f0fe;outline:1px solid #4f8cff':'');
+      d.style.paddingLeft=(8+depth*18)+'px';
+      var hasK=childrenOf(fid).length>0||itemsIn(fid).length>0;
+      var nm=document.createElement('span');
+      nm.textContent=(hasK?'📂 ':'📁 ')+f.name+'（'+childrenOf(fid).length+' 個資料夾・共 '+totalItems(fid)+' 題）';
+      nm.style.cssText='cursor:pointer;font-size:14px;flex:1;'+(sel===fid?'font-weight:700':'');
+      nm.onclick=function(){sel=fid;paintTree();};
+      var del=document.createElement('button');
+      del.textContent='🗑️';del.style.cssText='font-size:12px;padding:2px 8px';
+      del.onclick=async function(){
+        if(!confirm('刪除資料夾「'+pathOf(fid).join('/')+'」？（裡面的資料夾與題目分類一併移除；年份收藏不受影響）'))return;
+        (function rm(id){
+          childrenOf(id).forEach(function(c){rm(c.id);});
+          tree.items=tree.items.filter(function(it){return it.folder!==id;});
+          delete tree.folders[id];
+        })(fid);
+        if(sel===fid)sel='';
+        await saveTree();
+        paintTree();refreshFolderBtns();
+      };
+      d.appendChild(nm);d.appendChild(del);
+      box.appendChild(d);
+      childrenOf(fid).forEach(function(c){row(c.id,depth+1);});
+      itemsIn(fid).forEach(function(it){
+        var q=document.createElement('div');
+        q.style.cssText='display:flex;align-items:center;gap:6px;padding:2px 6px;margin:1px 0;color:#555;font-size:13px';
+        q.style.paddingLeft=(24+depth*18)+'px';
+        var tag=document.createElement('span');
+        tag.className='tag';
+        tag.style.cssText='background:#eef2fb;color:#3355aa;border-radius:5px;padding:1px 6px;font-size:12px';
+        tag.textContent=shortSub(it.subject)+' '+it.label+' 第'+it.num+'題';
+        q.appendChild(tag);
+        var rm=document.createElement('button');
+        rm.textContent='移除';rm.style.cssText='font-size:12px;padding:2px 8px';
+        rm.onclick=async function(){
+          tree.items=tree.items.filter(function(x){return x!==it;});
+          await saveTree();paintTree();refreshFolderBtns();
+        };
+        q.appendChild(rm);
+        box.appendChild(q);
+      });
+    }
+    var roots=childrenOf('');
+    if(!roots.length){
+      box.innerHTML='<div style="color:#999;font-size:13px;padding:14px">還沒有資料夾。下方輸入名稱後按「📁 建立資料夾」開始建立。</div>';
+    }
+    roots.forEach(function(c){row(c.id,0);});
+  }
+  mv.querySelector('#lfAdd').onclick=async function(){
+    var inp=mv.querySelector('#lfName');
+    var name=(inp.value||'').trim();
+    if(!name){showToast('請先輸入資料夾名稱');return;}
+    if(name.indexOf('/')>=0){showToast('名稱不可包含 /');return;}
+    var id=uid();
+    tree.folders[id]={name:name,parent:sel,order:childrenOf(sel).length+1};
+    await saveTree();
+    inp.value='';
+    sel=id;
+    paintTree();refreshFolderBtns();
+    showToast('📁 已建立：'+pathOf(id).join(' / '));
+  };
+  if(mode==='pick'){
+    mv.querySelector('#lfOk').onclick=async function(){
+      if(!sel||!tree.folders[sel]){showToast('請先點選一個資料夾（淺藍底＝已選取）');return;}
+      await onPick(sel);
+      mv.remove();
+    };
+  }
+  paintTree();
+}
+
+/* ── libq 框頭加「📁 分類」 ── */
+function refreshFolderBtns(){
+  document.querySelectorAll('.libq[data-key]').forEach(function(card){
+    if(card.querySelector('.sqFolder'))return;
+    var head=card.querySelector('.libq-head');
+    if(!head)return;
+    var b=document.createElement('button');
+    b.className='sqFolder';
+    b.textContent='📁 分類';
+    b.title='把這題加進自建資料夾（題目與筆記本體不動，另存分類指標）';
+    b.addEventListener('mousedown',function(e){e.preventDefault();e.stopPropagation();});
+    b.onclick=async function(e){
+      e.preventDefault();e.stopPropagation();
+      var seg=String(card.dataset.key||'').split('/');
+      if(seg.length<2){showToast('此卡缺少科目資訊');return;}
+      var subject=seg[0],label=seg.slice(1).join('/');
+      var num=parseInt(card.dataset.num,10)||0;
+      await loadTree();
+      folderPicker('pick','',async function(fid){
+        var dup=findItem(subject,label,num).some(function(it){return it.folder===fid;});
+        if(dup){showToast('此題已在「'+pathOf(fid).join('/')+'」裡');return;}
+        tree.items.push({id:uid(),folder:fid,subject:subject,label:label,num:num,file:card.dataset.file||''});
+        await saveTree();
+        showToast('📥 已加入資料夾：'+pathOf(fid).join(' / '));
+      });
+    };
+    head.appendChild(b);
+  });
+}
+
+/* ── 資料夾模式瀏覽頁（v3）── */
+async function paintFolderView(data,fid){
+  var box=$('libBody');
+  if(!box){showToast('找不到試題庫容器');return;}
+  box.innerHTML='';
+  var lt=$('libTools');
+  if(lt)lt.style.display='flex';
+  /* 麵包屑＋回上層＋管理 */
+  var crumb=document.createElement('div');
+  crumb.style.cssText='display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0';
+  var f=tree.folders[fid];
+  if(f){
+    var back=document.createElement('button');
+    back.className='tool';
+    back.textContent='← 回上層';
+    back.onclick=function(){showFolderView(data,f.parent||'');};
+    crumb.appendChild(back);
+  }else{
+    var back2=document.createElement('button');
+    back2.className='tool';back2.textContent='← 回試題庫';
+    back2.onclick=function(){ if(typeof openLib==='function')openLib(); };
+    crumb.appendChild(back2);
+  }
+  var lb=document.createElement('button');
+  lb.className='tool';
+  lb.textContent='🗂 資料夾模式首頁';
+  lb.onclick=function(){showFolderRoot(data);};
+  crumb.appendChild(lb);
+  pathOf(fid).forEach(function(p){
+    var s=document.createElement('span');
+    s.textContent='›';s.style.color='#666';
+    crumb.appendChild(s);
+    var nm=document.createElement('span');
+    nm.style.cssText='color:#cfe1ff;font-weight:700;font-size:14px';
+    nm.textContent=p;
+    crumb.appendChild(nm);
+  });
+  var mgBtn=document.createElement('button');
+  mgBtn.className='tool';mgBtn.textContent='🗂️ 管理';
+  mgBtn.onclick=function(){folderPicker('manage',fid,function(){});};
+  crumb.appendChild(mgBtn);
+  box.appendChild(crumb);
+  /* 子資料夾卡：顯示「? 個資料夾・共 ? 題」 */
+  var kids=childrenOf(fid);
+  if(kids.length){
+    var cards=document.createElement('div');
+    cards.className='cards';
+    kids.forEach(function(k){
+      var d=document.createElement('div');
+      d.className='scard';
+      d.innerHTML='<div class="icon">📂</div><div class="name">'+k.f.name+'</div>'+
+        '<div class="cnt">'+childrenOf(k.id).length+' 個資料夾</div>'+
+        '<div class="cnt">共 '+totalItems(k.id)+' 題</div>';
+      d.onclick=function(){showFolderView(data,k.id);};
+      cards.appendChild(d);
+    });
+    box.appendChild(cards);
+  }
+  /* 本層題目（無標題，直接列） */
+  var its=itemsIn(fid);
+  if(!its.length&&!kids.length){
+    var p=document.createElement('p');
+    p.style.cssText='color:#9aa0b0';
+    p.textContent='這一層還沒有東西。到年份模式的收藏題按「📁 分類」加進來，或按「🗂️ 管理」建子資料夾。';
+    box.appendChild(p);
+    return;
+  }
+  var wrap=document.createElement('div');
+  wrap.className='libview';
+  box.appendChild(wrap);
+  for(let i=0;i<its.length;i++){
+    const it=its[i];
+    let n=null;
+    try{n=await api('/api/notes',{key:it.subject+'/'+it.label});}catch(e){}
+    let origQ=null;
+    try{origQ=await api('/api/question',{file:it.file,num:it.num});}catch(e){}
+    let frag='';
+    try{ if(n&&n.data&&n.data.text)frag=extractQFromText(n.data.text,it.num); }catch(e){}
+    if(!frag&&origQ&&origQ.ok)frag=origQ.html;
+    if(!frag)continue;
+    const card=document.createElement('div');
+    card.className='libq';
+    card.dataset.key=it.subject+'/'+it.label;
+    card.dataset.file=it.file||'';
+    card.dataset.num=it.num;
+    card.innerHTML='<div class="libq-head"><span>【'+it.subject+' / '+it.label+' / 第'+it.num+'題】</span><span class="dirty">✏️已改</span>'+
+      '<button data-act="cmp">⚖️ 對照</button><button data-act="rmf">↩️ 移出資料夾</button><button data-act="del">🗑️ 刪除</button></div>'+
+      '<div class="libq-body">'+frag+'</div>';
+    card.querySelector('button[data-act="cmp"]').onclick=async function(){
+      let oq=origQ;
+      if(!oq||!oq.ok){
+        try{oq=await api('/api/question',{file:it.file,num:it.num});}catch(e){}
+      }
+      showComparePair('【'+it.subject+' / '+it.label+' / 第'+it.num+'題】對照',
+        (oq&&oq.ok)?oq.html:'',card.querySelector('.libq-body').innerHTML,
+        {type:'q',subject:it.subject,label:it.label,file:it.file,num:it.num});
+    };
+    card.querySelector('button[data-act="rmf"]').onclick=async function(){
+      if(!confirm('把這題移出資料夾「'+pathOf(fid).join('/')+'」？（年份收藏保留）'))return;
+      tree.items=tree.items.filter(function(x){return x!==it;});
+      await saveTree();
+      showToast('↩️ 已移出資料夾');
+      showFolderView(data,fid);
+    };
+    card.querySelector('button[data-act="del"]').onclick=async function(){
+      if(!confirm('從試題庫完全刪除此題？（含年份收藏）'))return;
+      await removeLibItem(it.subject,it.label,it.num);
+      tree=null;await loadTree();
+      showFolderView(data,fid);
+    };
+    card.addEventListener('mousedown',function(){ if(typeof setActiveLibCard==='function')setActiveLibCard(this); });
+    const cb=card.querySelector('.libq-body');
+    try{enhanceSimilarLinks(cb);}catch(e){}
+    try{convertDocToExamStyle(cb);}catch(e){}
+    try{imgRenderAll(cb);}catch(e){}
+    cb.addEventListener('input',function(){
+      const c=this.closest('.libq');
+      if(typeof markDirty==='function')markDirty(c);
+    });
+    wrap.appendChild(card);
+  }
+  refreshFolderBtns();
+}
+function showFolderRoot(data){
+  var box=$('libBody');
+  if(!box)return;
+  var lt=$('libTools');
+  if(lt)lt.style.display='none';
+  box.innerHTML='';
+  var top=document.createElement('div');
+  top.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px';
+  var back=document.createElement('button');
+  back.className='tool';back.textContent='← 回試題庫';
+  back.onclick=function(){ if(typeof openLib==='function')openLib(); };
+  top.appendChild(back);
+  var mg=document.createElement('button');
+  mg.className='tool';mg.textContent='🗂️ 管理資料夾';
+  mg.onclick=function(){folderPicker('manage','',function(){});};
+  top.appendChild(mg);
+  box.appendChild(top);
+  var t=document.createElement('h2');
+  t.style.cssText='color:#fff;margin:14px 0 6px';
+  t.textContent='🗂 資料夾模式（與年份分類並存）';
+  box.appendChild(t);
+  var sub=document.createElement('p');
+  sub.style.cssText='color:#9aa0b0;font-size:13px;margin:0 0 6px';
+  sub.textContent='年份模式的每題框上按「📁 分類」即可另存到自建資料夾；這裡的題目展開後與年份模式同一份筆記，編輯自動同步。';
+  box.appendChild(sub);
+  paintFolderView(data,'');
+}
+function showFolderView(data,fid){
+  try{
+    if(fid){ paintFolderView(data,fid); }
+    else showFolderRoot(data);
+  }catch(e){
+    try{showToast('資料夾模式錯誤：'+e.message);}catch(e2){}
+    console.error('[libFolder]',e);
+  }
+}
+
+/* ── 試題庫首頁加「🗂 資料夾模式」入口 ── */
+var slhPrev=showLibHome;
+showLibHome=function(data){
+  slhPrev.apply(this,arguments);
+  try{
+    const lb=$('libBody');
+    if(!lb||lb.querySelector('#btnLibFolder'))return;
+    const top=lb.querySelector('div');
+    const b=document.createElement('button');
+    b.id='btnLibFolder';
+    b.className='tool';
+    b.textContent='🗂 資料夾模式';
+    b.onclick=async function(){
+      try{
+        showToast('🗂 開啟資料夾模式…');
+        tree=null;await loadTree();
+        showFolderRoot(data||{subjects:[]});
+      }catch(e){
+        try{showToast('資料夾模式錯誤：'+e.message);}catch(e2){}
+        console.error('[libFolder]',e);
+      }
+    };
+    if(top)top.appendChild(b);
+    else lb.insertBefore(b,lb.firstChild);
+  }catch(e){console.error('[libFolder]',e);}
+};
+
+/* ── 年份收藏被刪時清掉失效指標 ── */
+var rliPrev=removeLibItem;
+removeLibItem=async function(subject,label,num){
+  var r=await rliPrev.apply(this,arguments);
+  try{
+    tree=null;await loadTree();
+    const before=tree.items.length;
+    tree.items=tree.items.filter(function(it){
+      return !(it.subject===subject&&it.label===label&&parseInt(it.num,10)===parseInt(num,10));
+    });
+    if(tree.items.length!==before)await saveTree();
+  }catch(e){}
+  return r;
+};
+
+setInterval(function(){
+  try{
+    if(typeof lib!=='undefined'&&lib&&lib.style.display!=='none')refreshFolderBtns();
+  }catch(e){}
+},1500);
+
+console.log('[libFolder] v3 ready');
+})();
+</script>
+
+
+
+
+
 </body>
 </html>
